@@ -287,9 +287,13 @@ endif() # CDI_BUILD_RUNTIME
 include(CTest)
 if(BUILD_TESTING)
     add_executable(CdiModTest tests/cdi_mod_test.c src/cdi_mod.c)
-    target_compile_definitions(CdiModTest PRIVATE CDI_MOD_GAME_ID="cdi.fixture")
     target_include_directories(CdiModTest PRIVATE include)
     add_test(NAME cdi_guarded_mod_transactions COMMAND CdiModTest)
+    add_executable(CdiNoDiscDiagnosticsTest tests/cdi_no_disc_diagnostics_test.c src/cdi_mod.c src/cdi_diagnostics.c)
+    target_include_directories(CdiNoDiscDiagnosticsTest PRIVATE include)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME cdi_no_disc_diagnostics COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/test_no_disc_diagnostics.py" "$<TARGET_FILE:CdiNoDiscDiagnosticsTest>")
     add_executable(CdiMediaModTest tests/cdi_media_mod_test.c src/cdi_media.c
         ../common/disc_parser.c ../common/cdi_sha256.c)
     target_include_directories(CdiMediaModTest PRIVATE include ../common)

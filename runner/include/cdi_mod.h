@@ -1,5 +1,11 @@
 #pragma once
 #include "recomp_mod.h"
+/* Bind once at boot to the original read-only firmware or disc SHA-256.
+ * image/cartridge address the loaded BIOS for no-disc sessions, or the disc
+ * overlay for disc sessions; bios and disc remain explicit address spaces.
+ * RAM, loaded BIOS and optional disc overlays are writable only through plans.
+ * Call on the paused machine owner thread, before installing any mod hooks. */
+int cdi_mod_begin_session(const char *game_id,const char *source_sha256,int disc_backed);
 /* The caller owns a resolved, identity-bound plan. Apply only on the machine
  * owner thread at an instruction/field boundary, with execution paused. */
 int cdi_mod_apply(rmod_context *,const rmod_patch *,size_t,const rmod_hook *,size_t,uint8_t plan_identity[32]);

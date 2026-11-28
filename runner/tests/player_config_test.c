@@ -36,6 +36,9 @@ int main(void) {
     written.sync_host_on_startup = 1;
     written.fit_to_screen = 0;
     written.volume = 37;
+    written.diagnostics_recording = 0;
+    written.gamepad_instance = 234;
+    strcpy(written.gamepad_guid,"persistent-guid");
     written.skip_launcher = 1;
     written.key_bind[4] = 44;
     written.mouse_bind[0] = 5;
@@ -48,6 +51,9 @@ int main(void) {
     CHECK(loaded.sync_host_on_startup == 1);
     CHECK(loaded.fit_to_screen == 0);
     CHECK(loaded.volume == 37);
+    CHECK(loaded.diagnostics_recording == 0);
+    CHECK(loaded.gamepad_instance == 0);
+    CHECK(!strcmp(loaded.gamepad_guid,"persistent-guid"));
     CHECK(loaded.skip_launcher == 1);
     CHECK(loaded.key_bind[4] == 44);
     CHECK(loaded.mouse_bind[0] == 5);
