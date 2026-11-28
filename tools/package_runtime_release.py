@@ -111,6 +111,8 @@ def audit_archive(archive: Path, expected: set[str], prefix: str,
                   executable: str = "CdiRuntime.exe") -> None:
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
+        if len(names) != len(bundle.namelist()) or bundle.testzip() is not None:
+            fail("release archive contains duplicate entries or failed integrity checks")
         if names != expected:
             fail(
                 "release archive differs from its explicit allowlist; "

@@ -12,6 +12,10 @@
 #include "cdi_runtime.h"
 #include "cdi_capture.h"
 #include "cdi_diagnostics.h"
+#include "cdi_mod.h"
+#ifndef CDI_SESSION_GAME_ID
+#define CDI_SESSION_GAME_ID "cdi.system"
+#endif
 #include "cdi_board_jobs.h"
 #include "debug_server.h"
 #include "cosim_state.h"
@@ -166,9 +170,13 @@ int main(int argc, char *argv[]) {
 
 #ifdef RECOMP_LAUNCHER
     if (player_preferences_active && (show_launcher < 0 || (!show_launcher && player_config.skip_launcher)) &&
-        player_config.bios_path[0] && player_config.disc_path[0]) {
+        player_config.bios_path[0]
+#ifdef CDI_REQUIRE_DISC
+        && player_config.disc_path[0]
+#endif
+        ) {
         if (!rom_path) rom_path=player_config.bios_path;
-        if (!disc_path) disc_path=player_config.disc_path;
+        if (!disc_path && player_config.disc_path[0]) disc_path=player_config.disc_path;
     }
     if (player_preferences_active && show_launcher >= 0 && (!rom_path || show_launcher)) {
         int result = cdi_launcher_run(rom_path,disc_path,selected_bios,sizeof selected_bios,
@@ -230,9 +238,9 @@ int main(int argc, char *argv[]) {
     }
     fclose(f);
 
-#ifdef CDI_BIOS_IDENTITY_BUILD
     uint8_t bios_digest[32];
     cdi_sha256(raw, (size_t)sz, bios_digest);
+#ifdef CDI_BIOS_IDENTITY_BUILD
     if ((size_t)sz != CDI_COMPILED_BIOS_SIZE ||
         memcmp(bios_digest, cdi_compiled_bios_sha256, sizeof bios_digest)) {
         fprintf(stderr, "[cdi] BIOS differs from the statically compiled image; regenerate for this BIOS\n");
@@ -248,6 +256,11 @@ int main(int argc, char *argv[]) {
 
     cdi_media_init();
     if (disc_path && !cdi_media_mount(disc_path)) return 1;
+    char source_sha[65];
+    if(cdi_media_present()) {
+        if(!cdi_media_original_sha256(source_sha))return 1;
+    } else for(unsigned i=0;i<32;i++)sprintf(source_sha+2*i,"%02x",bios_digest[i]);
+    if(!cdi_mod_begin_session(CDI_SESSION_GAME_ID,source_sha,cdi_media_present()))return 1;
 
     printf("  ROM: %s (%ld KB) @ $%08X\n", rom_path, sz / 1024, CDI_ROM_BASE);
     printf("  reset SSP=$%08X  reset PC=$%08X\n", reset_ssp, reset_pc);
