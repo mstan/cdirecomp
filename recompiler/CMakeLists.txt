@@ -4,7 +4,8 @@ project(CdiRecomp C)
 set(CMAKE_C_STANDARD 11)
 
 set(M68K_RECOMP_CORE_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../external/m68k-recomp-core")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../external/m68k-recomp-core"
+    CACHE PATH "Shared 68000 frontend checkout (defaults to the pinned submodule)")
 if(NOT EXISTS "${M68K_RECOMP_CORE_DIR}/cmake/M68kRecompCore.cmake")
     message(FATAL_ERROR "Initialize the shared frontend: git submodule update --init --recursive")
 endif()
