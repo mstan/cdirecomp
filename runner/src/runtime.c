@@ -274,8 +274,10 @@ void genesis_log_dispatch_miss(uint32_t addr) {
     g_miss_last_frame = g_frame_count;
     for (int i = 0; i < g_miss_unique_count; i++)
         if (g_miss_unique_addrs[i] == addr) return;
-    if (g_miss_unique_count < CDI_MAX_MISS_UNIQUE)
-        g_miss_unique_addrs[g_miss_unique_count++] = addr;
+    /* Counts above remain exhaustive. Once bounded address detail fills,
+     * don't print the same unretained targets on every fallback entry. */
+    if (g_miss_unique_count >= CDI_MAX_MISS_UNIQUE) return;
+    g_miss_unique_addrs[g_miss_unique_count++] = addr;
     fprintf(stderr, "[dispatch-miss] no generated function at $%08X (frame %llu)\n",
             addr, (unsigned long long)g_frame_count);
 }
