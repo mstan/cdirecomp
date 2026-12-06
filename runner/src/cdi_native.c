@@ -207,8 +207,11 @@ static Binding *resolve(uint32_t address) {
     return NULL;
 }
 static int instruction_matches(const Binding *b,uint32_t address) {
+    /* Original full-image admission already proves every instruction until a
+     * write changes bytes. Keep that common path free of map scans/copies. */
+    if (!b->changed_bytes) return 1;
     uint32_t offset=address-b->base;
-    if (!b->module->instruction_size) return b->changed_bytes==0;
+    if (!b->module->instruction_size) return 0;
     unsigned size=b->module->instruction_size(offset);
     if (!size || size>b->size-offset) return 0;
     return !memcmp(ram(address,size),b->image+offset,size);
