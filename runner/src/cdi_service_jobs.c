@@ -95,7 +95,7 @@ static int begin(unsigned operation,unsigned *observation_epoch) {
 }
 static void complete(unsigned operation) {
     flight.done|=1u<<operation;
-    g_native_insn_count++;g_cycle_accumulator+=operation_cycles[operation];
+    g_hle_operation_count++;g_cycle_accumulator+=operation_cycles[operation];
     g_audio_cycle_counter+=operation_cycles[operation];
     if(g_cycle_accumulator>=g_vblank_threshold)glue_check_vblank();
 }

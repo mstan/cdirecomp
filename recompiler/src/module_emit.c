@@ -102,7 +102,8 @@ bool cdi_emit_modules(CdiDisc *disc, const Os9Module *modules, int count,
         fprintf(manifest,"};\n");
         function_list_free(&functions);
         memcpy(digests[emitted],digest,32);indices[emitted++]=i;
-        fprintf(manifest,"int %s_has_offset(uint32_t);\nint %s_dispatch(uint32_t,uint32_t);\n",symbol,symbol);
+        fprintf(manifest,"int %s_has_offset(uint32_t);\nint %s_dispatch(uint32_t,uint32_t);\n"
+            "unsigned %s_instruction_size(uint32_t);\n",symbol,symbol,symbol);
     }
     if (!module_filter) for (size_t i=0;i<seeds.count;i++) if (!seeds.items[i].matched) {
         fprintf(stderr,"[modules] seed identity does not match any emitted module\n");
@@ -120,7 +121,8 @@ bool cdi_emit_modules(CdiDisc *disc, const Os9Module *modules, int count,
             fprintf(manifest,"\", %uu, {",modules[i].size);
             for (unsigned b=0;b<32;b++) fprintf(manifest,"%s0x%02X",b?",":"",digests[j][b]);
             fprintf(manifest,"}, cdi_module_%03d_has_offset, cdi_module_%03d_dispatch, "
-                "cdi_module_%03d_entries, sizeof cdi_module_%03d_entries/sizeof *cdi_module_%03d_entries},\n",i,i,i,i,i);
+                "cdi_module_%03d_entries, sizeof cdi_module_%03d_entries/sizeof *cdi_module_%03d_entries, "
+                "cdi_module_%03d_instruction_size},\n",i,i,i,i,i,i);
         }
         fprintf(manifest,"};\nconst size_t g_cdi_native_module_count = %d;\n",emitted);
     } else {

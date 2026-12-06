@@ -494,7 +494,7 @@ int main(int argc, char *argv[]) {
                 g_cpu.A[7] += 4;
             }
 
-            if (g_native_insn_count == last_insn) {
+            if (g_native_insn_count + g_hle_operation_count + debug_interpreted_instructions() == last_insn) {
                 if (++stuck > 100000u) {
                     fprintf(stderr, "[cdi] top-level trampoline made no progress over "
                             "%u dispatches (last target $%06X) â€” aborting.\n", stuck, target);
@@ -503,7 +503,7 @@ int main(int argc, char *argv[]) {
                 }
             } else {
                 stuck = 0;
-                last_insn = g_native_insn_count;
+                last_insn = g_native_insn_count + g_hle_operation_count + debug_interpreted_instructions();
             }
             g_rte_pending = 0;   /* a fresh depth-0 dispatch never inherits a propagating return */
             g_rte_resume  = 0;   /* consumed above; never leak into the next dispatch */
@@ -514,19 +514,21 @@ int main(int argc, char *argv[]) {
     }
 
     if (player_quit)
-        printf("[cdi] player requested shutdown after %llu instructions.\n",
+        printf("[cdi] player requested shutdown after %llu compiled CPU instructions.\n",
                (unsigned long long)g_native_insn_count);
     else if (g_halted)
-        printf("[cdi] CPU halted (STOP) after %llu instructions â€” shell idle reached. "
+        printf("[cdi] CPU halted (STOP) after %llu compiled CPU instructions â€” shell idle reached. "
                "PC=$%08X SR=$%04X (--exit-on-stop).\n",
                (unsigned long long)g_native_insn_count, g_cpu.PC, g_cpu.SR);
     else
-        printf("[cdi] top-level returned after %llu instructions "
+        printf("[cdi] top-level returned after %llu compiled CPU instructions "
                "(A7=$%08X) â€” investigate.\n",
                (unsigned long long)g_native_insn_count, g_cpu.A[7]);
     if (g_miss_count_any)
-        printf("[cdi] %u dispatch miss(es); last at $%08X â€” RULE 0a: resolve "
-               "before other debugging.\n", g_miss_count_any, g_miss_last_addr);
+        printf("[cdi] %u counted fallback entries; last at $%08X.\n",
+               g_miss_count_any, g_miss_last_addr);
+
+    runtime_report_execution();
 
     if (hold) {
         printf("[cdi] --hold: rings live on :%d for inspection. Ctrl-C to exit.\n", port);

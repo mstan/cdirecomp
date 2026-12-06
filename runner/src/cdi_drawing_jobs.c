@@ -174,7 +174,7 @@ static int segment(DrawFrame *frame,unsigned first,unsigned count) {
         if(irq_ready()) {g_cpu=prefix(&f);active=NULL;stats.interrupted++;recomp_take_irq();}
         if(!memory_action(&f,op)){fallback(&f);return 0;}
         f.completed=i+1;
-        g_native_insn_count++;g_cycle_accumulator+=ops[op].cycles;g_audio_cycle_counter+=ops[op].cycles;
+        g_hle_operation_count++;g_cycle_accumulator+=ops[op].cycles;g_audio_cycle_counter+=ops[op].cycles;
         if(g_cycle_accumulator>=g_vblank_threshold)glue_check_vblank();
         if(first==15 && op==18) {
             if(f.read[1]<=f.read[2]){f.count=count=4;break;}

@@ -15,6 +15,9 @@ typedef struct {
      * generated catalogs leave these zero and retain faithful execution. */
     const CdiNativeEntry *entries;
     size_t entry_count;
+    /* Generated instruction spans; zero/absent means conservative full-image
+     * guarding for an older catalog. No original image bytes are shipped. */
+    unsigned (*instruction_size)(uint32_t offset);
 } CdiNativeModule;
 
 extern const CdiNativeModule g_cdi_native_modules[];
@@ -36,6 +39,7 @@ int cdi_native_instruction_valid(uint32_t address, CdiNativeDispatch expected, u
 
 typedef struct {
     uint64_t bindings, invalidations, dispatches, identity_rejections;
+    uint64_t guarded_writes;
     uint32_t active, compiled;
 } CdiNativeState;
 void cdi_native_state(CdiNativeState *out);

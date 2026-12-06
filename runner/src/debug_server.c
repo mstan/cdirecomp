@@ -431,6 +431,10 @@ typedef struct {
 
 static CdiFbSlot s_fb_hash[CDI_FB_HASH_LEN];
 static uint64_t  s_fb_total = 0;                    /* total interpreted instructions */
+/* Process-lifetime physical total: querying/resetting debug reports or restoring
+ * a guest snapshot must not erase work that actually ran. */
+static uint64_t s_interpreted_instructions;
+uint64_t debug_interpreted_instructions(void) { return s_interpreted_instructions; }
 static uint64_t  s_fb_by_reason[FB_REASON_COUNT];
 static uint64_t  s_fb_by_region[FB_REGION_COUNT];
 static uint32_t  s_fb_distinct = 0;
@@ -452,6 +456,7 @@ void debug_trace_interp(uint32_t pc) {
     int reason = g_fallback_reason;
     if (reason < 0 || reason >= FB_REASON_COUNT) reason = FB_NONE;
     s_fb_total++;
+    s_interpreted_instructions++;
     s_fb_by_reason[reason]++;
     s_fb_by_region[fb_region_of(pc)]++;
 
@@ -1016,10 +1021,10 @@ static void resp_native_state(char *out, int outlen) {
     cdi_native_state(&state);
     snprintf(out, outlen,
         "{\"ok\":true,\"compiled\":%u,\"active\":%u,\"bindings\":%llu,"
-        "\"invalidations\":%llu,\"dispatches\":%llu,\"identity_rejections\":%llu}",
+        "\"invalidations\":%llu,\"dispatches\":%llu,\"identity_rejections\":%llu,\"guarded_writes\":%llu}",
         state.compiled, state.active, (unsigned long long)state.bindings,
         (unsigned long long)state.invalidations, (unsigned long long)state.dispatches,
-        (unsigned long long)state.identity_rejections);
+        (unsigned long long)state.identity_rejections,(unsigned long long)state.guarded_writes);
 }
 
 static void resp_native_events(const char *line,char *out,int outlen) {
