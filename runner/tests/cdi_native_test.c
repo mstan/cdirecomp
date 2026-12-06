@@ -72,8 +72,8 @@ int main(void) {
     CHECK(cdi_native_has_address(b+52));CHECK(cdi_native_dispatch(b+52));
     CHECK(calls==2 && last_base==b && last_offset==52);
     token_b=cdi_native_execution_token(b,dispatch_a);
-    byte(a+51,image[51]); /* even unchanged overlapping write revokes execution */
-    CHECK(!cdi_native_job_binding(&g_cdi_native_modules[0],a+52,&job_base,&job_token));
+    byte(a+51,image[51]); /* unchanged write retires old tokens, not identity */
+    CHECK(cdi_native_job_binding(&g_cdi_native_modules[0],a+52,&job_base,&job_token));
     CHECK(!cdi_native_instruction_valid(a+52,dispatch_a,token_a));
     CHECK(cdi_native_instruction_valid(b+52,dispatch_a,token_b));
     CHECK(cdi_native_has_address(a+52));
@@ -102,7 +102,8 @@ int main(void) {
     CHECK(!cdi_native_has_address(0x7fffc));CHECK(!cdi_native_has_address(0x80000));
     CHECK(!cdi_native_has_address(0x400034));
     cdi_native_state(&state);
-    CHECK(state.compiled==3 && state.active==2 && state.invalidations>=4);
+    CHECK(state.compiled==3 && state.active==2 && state.invalidations>=2);
+    CHECK(state.guarded_writes>=5);
     CHECK(state.identity_rejections>=2 && state.dispatches==2);
     cdi_native_reset(); /* warm-reset RAM is rediscovered without loader writes */
     CHECK(!cdi_native_instruction_valid(a+52,dispatch_b,token_a));

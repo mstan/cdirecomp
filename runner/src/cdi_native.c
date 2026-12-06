@@ -129,6 +129,7 @@ void cdi_native_notify_write(uint32_t address, uint32_t size) {
                     if (off<0x30 && now) header_changed=1;
                 }
                 b->epoch=++epoch;g_cdi_native_invalidation_epoch++;
+                b->checked=0;
                 stats.guarded_writes++;
                 if (!header_changed) continue;
                 stats.invalidations++;stats.active--;event(b,CDI_NATIVE_INVALIDATE);
@@ -153,10 +154,33 @@ static Binding *cached(uint32_t base) {
     for (uint32_t i=0;i<binding_count;i++) if (bindings[i].base==base) return &bindings[i];
     return NULL;
 }
+/* A different complete module can have the same OS-9 header. Recheck dirty
+ * identity once after a write, before choosing its dispatch catalog. An
+ * unmatched modded image keeps its admitted baseline and instruction guards. */
+static void refresh_identity(Binding *b) {
+    if (!b->changed_bytes || b->checked) return;
+    b->checked=1;
+    uint8_t *current=ram(b->base,b->size),digest[32];
+    cdi_sha256(current,b->size,digest);
+    for (size_t i=0;i<g_cdi_native_module_count;i++) {
+        const CdiNativeModule *module=&g_cdi_native_modules[i];
+        if (module->size!=b->size || memcmp(module->sha256,digest,32)) continue;
+        stats.invalidations++;event(b,CDI_NATIVE_INVALIDATE);
+        b->module=module;b->epoch=++epoch;g_cdi_native_invalidation_epoch++;
+        memcpy(b->image,current,b->size);
+        memset(b->changed,0,(b->size+7u)/8u);b->changed_bytes=0;
+        stats.bindings++;event(b,CDI_NATIVE_BIND);
+        return;
+    }
+    stats.identity_rejections++;
+}
 static Binding *resolve(uint32_t address) {
     for (uint32_t i=0;i<binding_count;i++) {
         Binding *b=&bindings[i];
-        if (b->valid && address>=b->base && address-b->base<b->size) return b;
+        if (b->valid && address>=b->base && address-b->base<b->size) {
+            refresh_identity(b);
+            return b;
+        }
     }
     if (!ram(address,2)) return NULL;
     for (uint32_t i=0;i<tag_count;i++) {
