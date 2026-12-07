@@ -53,8 +53,12 @@ static int may_overlap_binding(uint32_t address,uint64_t end) {
 }
 #endif
 static CdiNativeState stats;
-static uint64_t epoch,event_count;
+static uint64_t epoch;
 uint64_t g_cdi_native_invalidation_epoch;
+#if CDIRECOMP_DEVELOPMENT
+/* Development diagnostics: binding event ring and the uncovered-entry ledger
+ * (TCP `native_events` / `module_targets`). Player builds record neither. */
+static uint64_t event_count;
 enum { EVENT_CAPACITY=1024 };
 static CdiNativeEvent events[EVENT_CAPACITY];
 /* Coverage is cumulative across streamed images, not a trace ring. A hash
@@ -72,6 +76,10 @@ static void event(const Binding *b,uint8_t type) {
         .frame=g_frame_count,.cycles=g_total_cycles,.epoch=b->epoch,.pc=g_cpu.PC,
         .base=b->base,.size=b->size,.module=b->module?(uint32_t)(b->module-g_cdi_native_modules):UINT32_MAX,.type=type};
 }
+#define NATIVE_EVENT(b,type) event((b),(type))
+#else
+#define NATIVE_EVENT(b,type) ((void)0)
+#endif /* CDIRECOMP_DEVELOPMENT */
 
 static uint8_t *ram(uint32_t address, uint32_t size) {
     if (address<CDI_RAM0_SIZE && size<=CDI_RAM0_SIZE-address) return g_ram0+address;
@@ -97,9 +105,11 @@ void cdi_native_reset(void) {
 #endif
     memset(&stats,0,sizeof stats);stats.compiled=(uint32_t)g_cdi_native_module_count;
     /* Tokens remain unique across warm resets with retained guest RAM. */
+#if CDIRECOMP_DEVELOPMENT
     event_count=0;
     target_count=0;target_dropped=0;
     memset(target_indices,0,sizeof target_indices);
+#endif
     /* Resetting CPU bookkeeping need not clear RAM (e.g. a warm reset). */
     cdi_native_notify_write(CDI_RAM0_BASE,CDI_RAM0_SIZE);
     cdi_native_notify_write(CDI_RAM1_BASE,CDI_RAM1_SIZE);
@@ -132,7 +142,7 @@ void cdi_native_notify_write(uint32_t address, uint32_t size) {
                 b->checked=0;
                 stats.guarded_writes++;
                 if (!header_changed) continue;
-                stats.invalidations++;stats.active--;event(b,CDI_NATIVE_INVALIDATE);
+                stats.invalidations++;stats.active--;NATIVE_EVENT(b,CDI_NATIVE_INVALIDATE);
                 free(b->image);free(b->changed);b->image=b->changed=NULL;
             }
             b->valid=0;b->checked=0;
@@ -165,11 +175,11 @@ static void refresh_identity(Binding *b) {
     for (size_t i=0;i<g_cdi_native_module_count;i++) {
         const CdiNativeModule *module=&g_cdi_native_modules[i];
         if (module->size!=b->size || memcmp(module->sha256,digest,32)) continue;
-        stats.invalidations++;event(b,CDI_NATIVE_INVALIDATE);
+        stats.invalidations++;NATIVE_EVENT(b,CDI_NATIVE_INVALIDATE);
         b->module=module;b->epoch=++epoch;g_cdi_native_invalidation_epoch++;
         memcpy(b->image,current,b->size);
         memset(b->changed,0,(b->size+7u)/8u);b->changed_bytes=0;
-        stats.bindings++;event(b,CDI_NATIVE_BIND);
+        stats.bindings++;NATIVE_EVENT(b,CDI_NATIVE_BIND);
         return;
     }
     stats.identity_rejections++;
@@ -221,12 +231,12 @@ static Binding *resolve(uint32_t address) {
                 }
                 memcpy(b->image,p,size);b->changed_bytes=0;
                 b->module=module;b->valid=1;b->epoch=++epoch;stats.bindings++;stats.active++;
-                event(b,CDI_NATIVE_BIND);
+                NATIVE_EVENT(b,CDI_NATIVE_BIND);
                 return b;
             }
         }
         stats.identity_rejections++;
-        event(b,CDI_NATIVE_REJECT);
+        NATIVE_EVENT(b,CDI_NATIVE_REJECT);
     }
     return NULL;
 }
@@ -292,6 +302,7 @@ int cdi_native_instruction_valid(uint32_t address,CdiNativeDispatch expected,uin
            instruction_matches(b,address);
 }
 void cdi_native_state(CdiNativeState *out) { *out=stats; }
+#if CDIRECOMP_DEVELOPMENT
 int cdi_native_events(CdiNativeEvent *out,int capacity,uint64_t from,uint64_t *total,uint64_t *oldest) {
     uint64_t end=event_count,first=end>EVENT_CAPACITY?end-EVENT_CAPACITY:0;
     if (total) *total=end;
@@ -329,3 +340,4 @@ int cdi_native_targets(CdiNativeTarget *out,int capacity,uint32_t from,uint32_t 
     while (from<target_count && count<capacity) out[count++]=targets[from++];
     return count;
 }
+#endif /* CDIRECOMP_DEVELOPMENT */

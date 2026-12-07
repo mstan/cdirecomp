@@ -10,7 +10,9 @@ around it with printf.
 - Oracle (CeDImu, in-process): **127.0.0.1:4381** (native, +1)
 
 Configurable per build; native and oracle are separate listeners so a single
-client can diff them.
+client can diff them. The server and every ring exist only in development
+builds (`CDIRECOMP_DEVELOPMENT=ON`, the default); player/release builds have
+neither (docs/BUILDING.md, Build profiles).
 
 Both harnesses accept startup `--stop-frame N`, which parks immediately after
 publishing field N for deterministic frame-domain comparison. Like

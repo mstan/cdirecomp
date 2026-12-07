@@ -70,7 +70,9 @@ static void discover(uint32_t t) {
      * cdrtos_discovered.txt → CdiRecompBios --seeds) recompiles them so the
      * interpreter hands back at their entry. Unlike g_m68ki_discover below, this
      * set is NOT reset per run. */
+#if CDIRECOMP_DEVELOPMENT
     debug_record_indirect_target(t);
+#endif
     for (int i = 0; i < g_m68ki_discover_count; i++)
         if (g_m68ki_discover[i] == t) return;
     if (g_m68ki_discover_count < M68KI_MAX_DISCOVER)

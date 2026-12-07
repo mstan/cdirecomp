@@ -16,4 +16,4 @@ unsigned cdi_streaming_quiet_quanta(unsigned maximum,uint64_t quantum_ns);
 unsigned nvram_quiet_quanta(unsigned maximum,double quantum_ns);
 void nvram_advance_quiet(unsigned quanta,double quantum_ns);
 unsigned runtime_pacing_quiet_quanta(unsigned maximum);
-int debug_board_job_allowed(void);
+/* debug_board_job_allowed() is declared in debug_server.h. */

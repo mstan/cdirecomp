@@ -8,6 +8,13 @@ function(cdirecomp_finalize_player target)
     get_target_property(BIOS_DIR ${target} CDI_BIOS_DIR)
     get_target_property(MODULE_DIR ${target} CDI_MODULE_DIR)
     get_target_property(BACKENDS ${target} CDI_BACKEND_IDENTITY)
+    get_target_property(DEVELOPMENT ${target} CDI_DEVELOPMENT)
+    get_target_property(CONFIG_HEADER ${target} CDI_BUILD_CONFIG_HEADER)
+    if(DEVELOPMENT)
+        set(DEVELOPMENT_JSON true)
+    else()
+        set(DEVELOPMENT_JSON false)
+    endif()
     set(PROVENANCE_FILES "")
     foreach(SOURCE IN LISTS SOURCES)
         get_filename_component(INPUT "${SOURCE}" ABSOLUTE BASE_DIR "${TARGET_SOURCE_DIR}")
@@ -25,12 +32,12 @@ function(cdirecomp_finalize_player target)
         file(GLOB_RECURSE UI_HEADERS CONFIGURE_DEPENDS "${RECOMP_UI_ROOT}/src/*.h")
         list(APPEND HEADERS ${UI_HEADERS} "${RECOMP_UI_ROOT}/recomp_ui.cmake")
     endif()
-    list(APPEND PROVENANCE_FILES ${HEADERS}
+    list(APPEND PROVENANCE_FILES ${HEADERS} "${CONFIG_HEADER}"
         "${SOURCE_DIR}/CMakeLists.txt" "${SOURCE_DIR}/../cmake/CdiProvenance.cmake"
         "${SOURCE_DIR}/../cmake/CdiGame.cmake" "${SOURCE_DIR}/../tools/build_provenance.cmake"
         "${CMAKE_SOURCE_DIR}/CMakeLists.txt")
     file(GENERATE OUTPUT "${BINARY_DIR}/runtime-provenance-inputs.cmake" CONTENT
-        "set(PROVENANCE_FILES [==[${PROVENANCE_FILES}]==])\nset(PROVENANCE_COMPILER [==[${CMAKE_C_COMPILER};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}]==])\nset(PROVENANCE_OPTIONS [==[${CMAKE_BUILD_TYPE};${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_RELEASE};${BACKENDS};$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>;$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>]==])\n")
+        "set(PROVENANCE_FILES [==[${PROVENANCE_FILES}]==])\nset(PROVENANCE_COMPILER [==[${CMAKE_C_COMPILER};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}]==])\nset(PROVENANCE_DEVELOPMENT ${DEVELOPMENT_JSON})\nset(PROVENANCE_OPTIONS [==[${CMAKE_BUILD_TYPE};${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_RELEASE};${BACKENDS};development=${DEVELOPMENT_JSON};$<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>;$<TARGET_PROPERTY:${target},COMPILE_OPTIONS>]==])\n")
     set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
         "${SOURCE_DIR}/../tools/build_provenance.cmake" "${SOURCE_DIR}/CMakeLists.txt"
         "${SOURCE_DIR}/../cmake/CdiProvenance.cmake")

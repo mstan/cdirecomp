@@ -81,8 +81,10 @@ static IkatDevice ikat;
 static InputTransition input_schedule[INPUT_SCHEDULE_CAPACITY];
 static int input_schedule_count;
 static int input_schedule_position;
+#if CDIRECOMP_DEVELOPMENT
 static CdiIkatEvent event_ring[IKAT_EVENT_CAPACITY];
 static uint64_t event_count;
+#endif
 
 static const uint8_t interrupt_bit[CHANNEL_COUNT] = { 0x02, 0x08, 0x20, 0x80 };
 static const uint8_t reply_f0[] = { 0xA5, 0xF0, 0x7F };
@@ -97,6 +99,8 @@ static const uint8_t reply_c3[] = { 0xC3, 0x00, 0x00, 0x00 };
 static const uint8_t reply_c4[] = { 0xC4, 0x00, 0x00, 0x00 };
 static const uint8_t reply_c5[] = { 0xC5, 0x00, 0x00, 0x00 };
 
+#if CDIRECOMP_DEVELOPMENT
+#define RECORD_EVENT(...) record_event(__VA_ARGS__)
 static void record_event(uint8_t type, int channel,
                          const uint8_t *data, unsigned length) {
     CdiIkatEvent *event = &event_ring[event_count % IKAT_EVENT_CAPACITY];
@@ -126,6 +130,10 @@ int slave_debug_events(CdiIkatEvent *out, int capacity, uint64_t *total) {
     if (total) *total = end;
     return count;
 }
+#else
+/* Player builds record no IKAT event ring. */
+#define RECORD_EVENT(...) ((void)0)
+#endif /* CDIRECOMP_DEVELOPMENT */
 
 static int parse_transition(char **cursor, InputTransition *transition,
                             uint64_t previous, int have_previous) {
@@ -216,7 +224,7 @@ static void update_channel_status(int channel) {
 static void raise_channel_interrupt(int channel) {
     ikat.registers[REG_INTERRUPT_STATUS] |= interrupt_bit[channel];
     if (ikat.registers[REG_INTERRUPT_MASK] & interrupt_bit[channel]) {
-        record_event(CDI_IKAT_IRQ, channel, NULL, 0);
+        RECORD_EVENT(CDI_IKAT_IRQ, channel, NULL, 0);
         cdi_irq_raise(2);
     }
 }
@@ -228,7 +236,7 @@ static void publish_response(int channel, const uint8_t *bytes, unsigned length)
     queue->response_position = 0;
     queue->response_length = (uint8_t)length;
     update_channel_status(channel);
-    record_event(CDI_IKAT_RESPONSE, channel, bytes, length);
+    RECORD_EVENT(CDI_IKAT_RESPONSE, channel, bytes, length);
 }
 
 static void publish_and_interrupt(int channel, const uint8_t *bytes,
@@ -280,7 +288,7 @@ static void handle_channel_c(void) {
     IkatChannel *channel = &ikat.channel[CHANNEL_C];
     unsigned i;
 
-    record_event(CDI_IKAT_COMMAND, CHANNEL_C, channel->command,
+    RECORD_EVENT(CDI_IKAT_COMMAND, CHANNEL_C, channel->command,
                  channel->command_length);
     if (channel->command[0] == 0x88) {
         /* The application warm-reset stub asks IKAT to restart the SCC68070
@@ -334,7 +342,7 @@ static void handle_channel_d(void) {
     uint8_t disc_status[4];
 
     if (four_byte_command(command) && channel->command_length < 4) return;
-    record_event(CDI_IKAT_COMMAND, CHANNEL_D, channel->command,
+    RECORD_EVENT(CDI_IKAT_COMMAND, CHANNEL_D, channel->command,
                  channel->command_length);
 
     switch (command) {
@@ -406,8 +414,10 @@ static void initialize_ikat(void) {
     for (channel = 0; channel < CHANNEL_COUNT; channel++)
         ikat.registers[REG_STATUS_A + channel] = 0x11;
     ikat.media_generation = generation;
+#if CDIRECOMP_DEVELOPMENT
     memset(event_ring, 0, sizeof event_ring);
     event_count = 0;
+#endif
     ikat.initialized = 1;
 }
 
@@ -491,7 +501,7 @@ void slave_increment_time(double nanoseconds) {
         uint8_t present = (uint8_t)cdi_media_present();
         uint8_t status[4];
         ikat.media_generation = generation;
-        record_event(CDI_IKAT_MEDIA, CHANNEL_D, &present, 1);
+        RECORD_EVENT(CDI_IKAT_MEDIA, CHANNEL_D, &present, 1);
         make_disc_status(status);
         publish_and_interrupt(CHANNEL_D, status, sizeof status);
     }
@@ -554,7 +564,7 @@ static uint8_t read_register(unsigned reg) {
         if (response_remaining(channel)) {
             uint8_t value = queue->response[queue->response_position++];
             ikat.registers[reg] = value;
-            record_event(CDI_IKAT_READ, channel, &value, 1);
+            RECORD_EVENT(CDI_IKAT_READ, channel, &value, 1);
             if (!response_remaining(channel))
                 ikat.registers[REG_INTERRUPT_STATUS] &=
                     (uint8_t)~interrupt_bit[channel];

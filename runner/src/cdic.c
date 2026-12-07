@@ -96,8 +96,10 @@ enum {
 
 typedef struct {
     uint8_t memory[CIAP_APERTURE_BYTES];
+#if CDIRECOMP_DEVELOPMENT
     CdiCiapEvent events[CIAP_EVENT_CAPACITY];
     uint64_t event_count;
+#endif
     uint64_t sector_elapsed_ns;
     uint64_t data_deliveries, locator_deliveries, held_ticks;
     uint32_t drive_lba;
@@ -212,6 +214,8 @@ static void observe_streaming(void) {
 void cdi_streaming_job_state(CdiStreamingJobState *out) {*out=streaming;}
 void cdi_streaming_sync(void) {observe_streaming();}
 
+#if CDIRECOMP_DEVELOPMENT
+#define RECORD_ACCESS(offset, value, size, write) record_access((offset), (value), (size), (write))
 static void record_access(uint32_t offset, uint32_t value, int size, int write) {
     CdiCiapEvent *event =
         &ciap.events[ciap.event_count & CIAP_EVENT_INDEX_MASK];
@@ -264,16 +268,23 @@ void cdic_debug_state(uint32_t *drive_lba, uint32_t *last_lba,
     *running = ciap.data_running;
     *waiting_ack = data_buffers_full();
 }
+#else
+/* Player builds record no CIAP access ring. */
+#define RECORD_ACCESS(offset, value, size, write) ((void)0)
+#endif /* CDIRECOMP_DEVELOPMENT */
 
 static void unknown_read(uint32_t address, uint32_t offset, int size) {
     fprintf(stderr,
             "[ciap] read%d @ $%08X (offset $%X) outside readable registers\n",
             size * 8, address, offset);
     debug_dump_fault_trail("CIAP read outside readable registers");
+#if CDIRECOMP_DEVELOPMENT
     if (g_hold_on_fault) cdi_fault_hold();
+#endif
     abort();
 }
 
+#if CDIRECOMP_DEVELOPMENT
 void cdic_debug_snapshot(CdiCiapState *out) {
     ensure_initialized();
     out->bman = read_word(CIAP_BMAN);
@@ -292,6 +303,7 @@ void cdic_debug_snapshot(CdiCiapState *out) {
     out->locator_deliveries = ciap.locator_deliveries;
     out->held_ticks = ciap.held_ticks;
 }
+#endif /* CDIRECOMP_DEVELOPMENT */
 
 uint32_t cdic_read(uint32_t address, int size) {
     uint32_t offset = address - CDI_CDIC_BASE;
@@ -316,7 +328,7 @@ uint32_t cdic_read(uint32_t address, int size) {
             value |= (uint8_t)CIAP_ISR_FIRMWARE_IDLE;
         result = (result << 8) | value;
     }
-    record_access(offset, result, size, 0);
+    RECORD_ACCESS(offset, result, size, 0);
 
     /* ISR is acknowledge-on-read. The production driver uses aligned words;
      * treating any access covering both bytes the same keeps long reads sane. */
@@ -545,7 +557,7 @@ void cdic_write(uint32_t address, uint32_t value, int size) {
     int i;
 
     observe_streaming();
-    record_access(offset, value, size, 1);
+    RECORD_ACCESS(offset, value, size, 1);
 
     /* The ROM uploads firmware through the full write-only program aperture. */
     if (size <= 0 || offset >= CIAP_APERTURE_BYTES ||

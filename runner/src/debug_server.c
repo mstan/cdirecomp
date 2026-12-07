@@ -41,6 +41,54 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#if defined(CDI_COSIM) && !CDIRECOMP_DEVELOPMENT
+#error "co-simulation (CDI_COSIM) requires CDIRECOMP_DEVELOPMENT=ON"
+#endif
+
+/* ====================================================================== */
+/*  Every build: fallback accounting                                      */
+/* ====================================================================== */
+int g_fallback_reason = FB_NONE;
+/* Process-lifetime physical total: querying/resetting debug reports or restoring
+ * a guest snapshot must not erase work that actually ran. The exit report's
+ * native/interpreted share reads it in every build. */
+static uint64_t s_interpreted_instructions;
+uint64_t debug_interpreted_instructions(void) { return s_interpreted_instructions; }
+
+#if !CDIRECOMP_DEVELOPMENT
+/* ====================================================================== */
+/*  Player build                                                          */
+/* ====================================================================== */
+/* No ring is recorded and no listener exists. The instruction-entry hook keeps
+ * only its interrupt-delivery role: if an unmasked interrupt is pending,
+ * recomp_take_irq() builds the exception frame (resume PC = g_cpu.PC) and
+ * longjmps to the trampoline (MC-CDI-007). */
+void debug_trace_block(void) {
+    if (recomp_pending_irq_mask()) recomp_take_irq();
+}
+
+void debug_trace_interp(uint32_t pc) {
+    (void)pc;
+    s_interpreted_instructions++;
+}
+
+/* Without an execution history, report the live machine state at the fault. */
+void debug_dump_fault_trail(const char *reason) {
+    fprintf(stderr, "\n[fault] %s at PC=$%08X SR=$%04X frame=%llu "
+                    "(compiled=%llu interpreted=%llu instructions)\n",
+            reason ? reason : "fault", g_cpu.PC, g_cpu.SR,
+            (unsigned long long)g_frame_count,
+            (unsigned long long)g_native_insn_count,
+            (unsigned long long)s_interpreted_instructions);
+    for (int i = 0; i < 8; i++)
+        fprintf(stderr, "  D%d=$%08X  A%d=$%08X\n", i, g_cpu.D[i], i, g_cpu.A[i]);
+    fprintf(stderr, "  USP=$%08X SSP=$%08X; execution history is recorded "
+                    "by development builds only\n", g_cpu.USP, g_cpu.SSP);
+    fflush(stderr);
+}
+
+#else /* CDIRECOMP_DEVELOPMENT */
+
 /* Development-only detail kept out of the public renderer interface. */
 void mcd212_video_debug_clut(uint32_t out[256]);
 
@@ -120,7 +168,11 @@ void debug_ring_capture_frame(void) {
     s_mcd_hash = 0x14650FB0739D0383ULL;
     s_frame_widx++;
     debug_server_poll();
-    cdi_mod_frame();
+}
+
+/* Runs after the completed field's mod hooks (mcd212.c), as before the
+ * player/development split. */
+void debug_frame_hold_check(void) {
     uint64_t stop = atomic_load_explicit(&s_pause_at_frame, memory_order_acquire);
     if (stop && g_frame_count >= stop) {
         atomic_store_explicit(&s_pause_at_frame, 0, memory_order_release);
@@ -430,17 +482,11 @@ typedef struct {
 } CdiFbSlot;
 
 static CdiFbSlot s_fb_hash[CDI_FB_HASH_LEN];
-static uint64_t  s_fb_total = 0;                    /* total interpreted instructions */
-/* Process-lifetime physical total: querying/resetting debug reports or restoring
- * a guest snapshot must not erase work that actually ran. */
-static uint64_t s_interpreted_instructions;
-uint64_t debug_interpreted_instructions(void) { return s_interpreted_instructions; }
+static uint64_t  s_fb_total = 0;                    /* interpreted instructions since the last report reset */
 static uint64_t  s_fb_by_reason[FB_REASON_COUNT];
 static uint64_t  s_fb_by_region[FB_REGION_COUNT];
 static uint32_t  s_fb_distinct = 0;
 static uint64_t  s_fb_dropped  = 0;                 /* instrs lost when the table is full */
-
-int g_fallback_reason = FB_NONE;
 
 static int fb_region_of(uint32_t pc) {
     pc &= 0xFFFFFFu;
@@ -1477,3 +1523,5 @@ void cdi_fault_hold(void) {
 #endif
     }
 }
+
+#endif /* CDIRECOMP_DEVELOPMENT */

@@ -13,9 +13,14 @@ def digest(path: Path) -> str:
 
 
 def verify(runtime: Path) -> dict:
+    """Return the sidecar of `runtime` after checking it still matches.
+
+    `development` records CDIRECOMP_DEVELOPMENT: true for development builds
+    (rings and TCP debug server), false for player builds."""
     sidecar = Path(str(runtime) + ".build.json")
     data = json.loads(sidecar.read_text(encoding="utf-8"))
-    if data.get("schema") != 1 or not data.get("inputs"):
+    if data.get("schema") != 2 or not data.get("inputs") or \
+            not isinstance(data.get("development"), bool):
         raise ValueError(f"invalid build provenance: {sidecar}")
     if data.get("runtime_sha256") != digest(runtime):
         raise ValueError("runtime differs from its link-time provenance")

@@ -10,6 +10,7 @@
 #include "debug_server.h"
 #include "cdi_board_jobs.h"
 #include "cdi_media.h"
+#include "cdi_mod.h"
 
 #include <stdio.h>
 #include <float.h>
@@ -214,7 +215,9 @@ static void run_initial_control_area(int plane) {
     if (plane) cursor += CDI_RAM1_BASE;
     for (i = 0; i < limit; i++) {
         uint32_t instruction = fetch_control_instruction(cursor);
+#if CDIRECOMP_DEVELOPMENT
         debug_trace_mcd_event(plane ? 2u : 0u, 0, instruction);
+#endif
         cursor += 4;
         if (execute_flow_command(plane, instruction, &cursor, 1) == CONTROL_STOP)
             break;
@@ -230,7 +233,9 @@ static void run_dynamic_control_area(int plane) {
         uint32_t instruction;
         set_dynamic_control_pointer(plane, cursor + 4);
         instruction = fetch_control_instruction(cursor);
+#if CDIRECOMP_DEVELOPMENT
         debug_trace_mcd_event(plane ? 3u : 1u, vdsc.image_line, instruction);
+#endif
         if (execute_flow_command(plane, instruction, &cursor, 0) == CONTROL_STOP)
             break;
         mcd212_video_control(plane, instruction);
@@ -293,8 +298,14 @@ static void finish_frame(void) {
     }
     g_frame_count++;
     cdi_input_schedule_advance(g_frame_count);
+#if CDIRECOMP_DEVELOPMENT
     debug_ring_capture_frame();
+#endif
+    cdi_mod_frame();
+#if CDIRECOMP_DEVELOPMENT
+    debug_frame_hold_check();
     if (g_stop_frame && g_frame_count >= g_stop_frame) cdi_fault_hold();
+#endif
 }
 
 static void advance_one_raster_line(void) {
