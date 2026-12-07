@@ -8,7 +8,7 @@ The shared disc/module parser and byte-image adapter live in `common/`; producti
 
 The SCC68070 frontend comes from the pinned clean-room `m68k-recomp-core` submodule. The engine supplies CD-i image/configuration adapters and disc/module handling. Generated C includes the runtime ABI in `runner/include/cdi_runtime.h`; synthetic fixtures compile against that same contract.
 
-The native player executes the real recompiled OS-9 kernel. The kernel owns loading, linking, scheduling and guest state. Loaded module bindings use complete image SHA-256 identities, with invalidation on overlapping RAM writes. Uncovered code uses the clean-room fallback interpreter. This original CPU dispatch profile is logged at startup and is independent of the eight HLE service backend selections.
+The native player executes the real recompiled OS-9 kernel. The kernel owns loading, linking, scheduling and guest state. Loaded module bindings first require the complete image SHA-256 identity. A runtime snapshot of the player-supplied image and generated instruction spans guard subsequent execution: changed instructions use the counted interpreter, while unchanged instructions remain compiled. Header replacement revokes the binding; whole-module native shortcuts require an unchanged image. Uncovered and nested calls use the linked clean-room fallback interpreter; an unsupported instruction reports its target, opcode and execution totals rather than skipping the call. The exit report separates compiled/interpreted CPU instruction shares from HLE job operations and decline counts. This original CPU dispatch profile is logged at startup and is independent of the eight HLE service backend selections.
 
 ## Machine and host layers
 

@@ -39,8 +39,10 @@ int dispatch_has_addr(uint32_t addr) {
  * miss"). Rather than no-op it, interpret the un-recompiled gap on the clean-
  * room m68k_interp until execution re-enters a recompiled function, then resume
  * native there. `ret` is the return address on the guest stack (optional stop).
- * Returns 1 if it handled the target, 0 to fall through to miss logging. */
+ * A nested entry has its own interpreter step/bus-error frame. Unsupported
+ * instructions fail explicitly; a failed handoff never pretends to return. */
 static int s_in_hybrid = 0;
+static uint64_t s_hybrid_entries, s_nested_hybrid_entries, s_hybrid_halts;
 
 /* One-shot fallback-reason override for the NEXT interpreter entry. recomp_bus_error
  * dispatches the OS-9 bus handler a moment later via the trampoline (→
@@ -49,13 +51,15 @@ static int s_in_hybrid = 0;
 static int s_pending_fallback_reason = FB_NONE;
 
 static int hybrid_enter(uint32_t target, uint32_t ret) {
-    if (s_in_hybrid) return 0;           /* nested miss: log it rather than recurse blindly */
-    s_in_hybrid = 1;
+    s_hybrid_entries++;
+    if (s_in_hybrid) s_nested_hybrid_entries++;
+    s_in_hybrid++;
+    genesis_log_dispatch_miss(target);
     int saved_reason = g_fallback_reason;
     g_fallback_reason = FB_DISPATCH_MISS;   /* attribute this run: no compiled function */
     M68kiStatus st = m68k_interp_run_until_known(target, ret);
     g_fallback_reason = saved_reason;
-    s_in_hybrid = 0;
+    s_in_hybrid--;
 
     if (st == (M68kiStatus)M68KI_REENTER) {
         /* This is only an inner native segment boundary: its flat terminal RTS
@@ -75,7 +79,9 @@ static int hybrid_enter(uint32_t target, uint32_t ret) {
     fprintf(stderr, "[hybrid] interp halt(%d) entering $%06X: opcode $%04X at $%06X\n",
             st, target, g_m68ki_bad_op, g_m68ki_bad_pc);
     debug_dump_fault_trail("hybrid interp halt");
-    return 0;                            /* let the dispatch-miss path record it */
+    s_hybrid_halts++;
+    runtime_report_execution();
+    exit(2);
 }
 
 /* Depth-0 resume for the top-level trampoline. See cdi_runtime.h. A recompiled
@@ -93,9 +99,8 @@ void recomp_top_resume(uint32_t addr) {
      * run its ordinary cleanup, so its recursion guard would otherwise remain
      * stale and reject the next legitimate RAM stub (observed after an IKAT
      * IRQ: TRAP #0 -> $00062C was logged as a dispatch miss).  Re-establish the
-     * depth-zero invariant here.  Do not clear this inside an active generated
-     * call: a genuinely nested miss must still be rejected rather than recurse
-     * through the same interpreter frame blindly. */
+     * depth-zero invariant here. Nested calls keep independent step landing
+     * pads and return through their own guest-stack contract. */
     s_in_hybrid = 0;
     if (dispatch_has_addr(addr)) {
         recomp_call_addr(addr);              /* recompiled entry: flat-call */
@@ -107,6 +112,7 @@ void recomp_top_resume(uint32_t addr) {
      * that exact entry, not every instruction the interpreter subsequently
      * executes. */
     debug_record_indirect_target(addr);
+    genesis_log_dispatch_miss(addr);
     /* Attribute this interpreter run: a bus/exception handler dispatched via the
      * trampoline carries a one-shot reason; otherwise it's a plain depth-0 target. */
     g_fallback_reason = s_pending_fallback_reason ? s_pending_fallback_reason : FB_TOP_RESUME;
@@ -120,6 +126,9 @@ void recomp_top_resume(uint32_t addr) {
     fprintf(stderr, "[top-resume] interp halt(%d) at $%06X: opcode $%04X at $%06X\n",
             st, addr, g_m68ki_bad_op, g_m68ki_bad_pc);
     debug_dump_fault_trail("top-resume interp halt");
+    s_hybrid_halts++;
+    runtime_report_execution();
+    exit(2);
 }
 
 /* ---- CPU + ABI globals (generated code references these) ---- */
@@ -129,9 +138,32 @@ uint64_t  g_total_cycles      = 0;   /* sum of every mcd212_tick input = the SCC
                                       * clock the MCD212 runs on; sampled per sequence
                                       * to localize under/over-counts (MC-CDI-009). */
 uint64_t  g_native_insn_count = 0;
+uint64_t  g_hle_operation_count = 0;
 uint32_t  g_cycle_accumulator = 0;
 uint32_t  g_vblank_threshold  = 0;
 uint32_t  g_audio_cycle_counter = 0;
+
+void runtime_report_execution(void) {
+    uint64_t interpreted=debug_interpreted_instructions();
+    long double total=(long double)g_native_insn_count+(long double)interpreted;
+    double native_percent=total?(double)((long double)g_native_insn_count*100.0L/total):0.0;
+    double interpreted_percent=total?(double)((long double)interpreted*100.0L/total):0.0;
+    CdiDrawingJobState drawing;CdiMemoryJobState memory;CdiServiceJobState service;
+    CdiNativeState modules;
+    cdi_drawing_job_state(&drawing);cdi_memory_job_state(&memory);
+    cdi_service_job_state(&service);cdi_native_state(&modules);
+    fprintf(stderr,"[cdi-execution] cpu unit=instructions native=%llu interpreted=%llu native_percent=%.6f interpreted_percent=%.6f dispatch_misses=%u hybrid_entries=%llu nested_entries=%llu unsupported_halts=%llu\n",
+        (unsigned long long)g_native_insn_count,(unsigned long long)interpreted,
+        native_percent,interpreted_percent,g_miss_count_any,
+        (unsigned long long)s_hybrid_entries,(unsigned long long)s_nested_hybrid_entries,
+        (unsigned long long)s_hybrid_halts);
+    fprintf(stderr,"[cdi-execution] hle unit=job-operations operations=%llu drawing_declines=%llu memory_declines=%llu service_declines=%llu\n",
+        (unsigned long long)g_hle_operation_count,(unsigned long long)drawing.fallbacks,
+        (unsigned long long)memory.fallbacks,(unsigned long long)service.fallbacks);
+    fprintf(stderr,"[cdi-execution] modules active=%u bindings=%llu guarded_writes=%llu identity_invalidations=%llu identity_rejections=%llu; audio=emulated-XA-ADPCM\n",
+        modules.active,(unsigned long long)modules.bindings,(unsigned long long)modules.guarded_writes,
+        (unsigned long long)modules.invalidations,(unsigned long long)modules.identity_rejections);
+}
 
 static int s_rte_pending = 0;
 int *g_rte_pending_ptr = &s_rte_pending;
@@ -242,8 +274,10 @@ void genesis_log_dispatch_miss(uint32_t addr) {
     g_miss_last_frame = g_frame_count;
     for (int i = 0; i < g_miss_unique_count; i++)
         if (g_miss_unique_addrs[i] == addr) return;
-    if (g_miss_unique_count < CDI_MAX_MISS_UNIQUE)
-        g_miss_unique_addrs[g_miss_unique_count++] = addr;
+    /* Counts above remain exhaustive. Once bounded address detail fills,
+     * don't print the same unretained targets on every fallback entry. */
+    if (g_miss_unique_count >= CDI_MAX_MISS_UNIQUE) return;
+    g_miss_unique_addrs[g_miss_unique_count++] = addr;
     fprintf(stderr, "[dispatch-miss] no generated function at $%08X (frame %llu)\n",
             addr, (unsigned long long)g_frame_count);
 }

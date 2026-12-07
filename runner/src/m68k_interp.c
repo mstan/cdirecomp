@@ -35,7 +35,6 @@
  * an outer frame's landing pad. */
 static jmp_buf s_bus_env;
 static int     s_bus_armed = 0;
-static uint32_t s_fault_pc = 0;   /* post-fetch PC to stack on the frame */
 
 /* A board-level main-CPU reset can abandon exec_one through the runtime's
  * depth-zero landing pad. Its private bus-error jmp_buf belongs to that old C
@@ -1341,7 +1340,9 @@ M68kiStatus m68k_interp_step(void) {
      * (For an instruction that source-reads before fetching trailing dest
      * extension words this slightly overshoots — the boot's probe is a register-
      * indirect read with no extension words, so it is exact.) */
-    s_fault_pc     = (ins.addr + ins.byte_length) & 0xFFFFFFu;
+    /* Local to this step: a nested interpreter entry cannot overwrite the
+     * outer instruction's bus-error return PC. */
+    uint32_t fault_pc = (ins.addr + ins.byte_length) & 0xFFFFFFu;
     g_fault_opcode = ins.words[0];
 
     /* Arm the mid-instruction bus-error unwind around exec_one. Save/restore the
@@ -1355,7 +1356,7 @@ M68kiStatus m68k_interp_step(void) {
          * TPF = the unmapped address, and continue the loop into the handler. */
         memcpy(s_bus_env, prev_env, sizeof prev_env);
         s_bus_armed = prev_armed;
-        g_cpu.PC = s_fault_pc;
+        g_cpu.PC = fault_pc;
         m68k_raise_exception_frame(2);
         /* Batch exception entry with the handler's first instruction instead
          * of advancing devices at the fault boundary. */

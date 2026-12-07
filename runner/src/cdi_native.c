@@ -1,11 +1,13 @@
 /* Static module binding observes the real loader's RAM writes. It never
  * intercepts F$Load/F$Link or installs guest pointers. Exact full-image SHA256
- * matching admits an image; every overlapping write revokes it before the
- * next emitted instruction. Generated offset maps support IRQ/TRAP resumes. */
+ * matching admits an image. A snapshot of that player-supplied RAM image guards
+ * each emitted instruction after writes; unchanged instructions remain native.
+ * Header replacement revokes identity. Generated maps support IRQ/TRAP resumes. */
 #include "cdi_native.h"
 #include "cdi_runtime.h"
 #include "cdi_sha256.h"
 #include "debug_server.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +25,8 @@ typedef struct {
     uint32_t base,size;
     uint64_t epoch;
     const CdiNativeModule *module;
+    uint8_t *image, *changed;
+    uint32_t changed_bytes;
     int checked,valid;
 } Binding;
 static Binding bindings[BINDING_CAPACITY];
@@ -84,6 +88,9 @@ static uint32_t tag_index(uint32_t address) {
 void cdi_native_reset(void) {
     g_cdi_native_invalidation_epoch++;
     memset(tag_indices,0,sizeof tag_indices);tag_count=0;
+    for (uint32_t i=0;i<binding_count;i++) {
+        free(bindings[i].image);free(bindings[i].changed);
+    }
     memset(bindings,0,sizeof bindings);binding_count=0;
 #if CDI_SERVICE_HLE
     binding_ranges[0]=binding_ranges[1]=(BindingRange){UINT32_MAX,0};
@@ -106,8 +113,28 @@ void cdi_native_notify_write(uint32_t address, uint32_t size) {
     for (uint32_t i=0;i<binding_count;i++) {
         Binding *b=&bindings[i];
         if (address<(uint64_t)b->base+b->size && end>b->base) {
-            if (b->valid) { stats.invalidations++;g_cdi_native_invalidation_epoch++;
-                stats.active--;event(b,CDI_NATIVE_INVALIDATE); }
+            if (b->valid) {
+                uint32_t first=address>b->base?address-b->base:0;
+                uint32_t last=end<(uint64_t)b->base+b->size?(uint32_t)(end-b->base):b->size;
+                uint8_t *current=ram(b->base,b->size);
+                int header_changed=0;
+                for (uint32_t off=first;off<last;off++) {
+                    unsigned mask=1u<<(off&7);
+                    int was=(b->changed[off>>3]&mask)!=0;
+                    int now=current[off]!=b->image[off];
+                    if (now!=was) {
+                        if (now) { b->changed[off>>3]|=mask;b->changed_bytes++; }
+                        else { b->changed[off>>3]&=(uint8_t)~mask;b->changed_bytes--; }
+                    }
+                    if (off<0x30 && now) header_changed=1;
+                }
+                b->epoch=++epoch;g_cdi_native_invalidation_epoch++;
+                b->checked=0;
+                stats.guarded_writes++;
+                if (!header_changed) continue;
+                stats.invalidations++;stats.active--;event(b,CDI_NATIVE_INVALIDATE);
+                free(b->image);free(b->changed);b->image=b->changed=NULL;
+            }
             b->valid=0;b->checked=0;
         }
     }
@@ -127,10 +154,33 @@ static Binding *cached(uint32_t base) {
     for (uint32_t i=0;i<binding_count;i++) if (bindings[i].base==base) return &bindings[i];
     return NULL;
 }
+/* A different complete module can have the same OS-9 header. Recheck dirty
+ * identity once after a write, before choosing its dispatch catalog. An
+ * unmatched modded image keeps its admitted baseline and instruction guards. */
+static void refresh_identity(Binding *b) {
+    if (!b->changed_bytes || b->checked) return;
+    b->checked=1;
+    uint8_t *current=ram(b->base,b->size),digest[32];
+    cdi_sha256(current,b->size,digest);
+    for (size_t i=0;i<g_cdi_native_module_count;i++) {
+        const CdiNativeModule *module=&g_cdi_native_modules[i];
+        if (module->size!=b->size || memcmp(module->sha256,digest,32)) continue;
+        stats.invalidations++;event(b,CDI_NATIVE_INVALIDATE);
+        b->module=module;b->epoch=++epoch;g_cdi_native_invalidation_epoch++;
+        memcpy(b->image,current,b->size);
+        memset(b->changed,0,(b->size+7u)/8u);b->changed_bytes=0;
+        stats.bindings++;event(b,CDI_NATIVE_BIND);
+        return;
+    }
+    stats.identity_rejections++;
+}
 static Binding *resolve(uint32_t address) {
     for (uint32_t i=0;i<binding_count;i++) {
         Binding *b=&bindings[i];
-        if (b->valid && address>=b->base && address-b->base<b->size) return b;
+        if (b->valid && address>=b->base && address-b->base<b->size) {
+            refresh_identity(b);
+            return b;
+        }
     }
     if (!ram(address,2)) return NULL;
     for (uint32_t i=0;i<tag_count;i++) {
@@ -163,6 +213,13 @@ static Binding *resolve(uint32_t address) {
         for (size_t m=0;m<g_cdi_native_module_count;m++) {
             const CdiNativeModule *module=&g_cdi_native_modules[m];
             if (module->size==size && !memcmp(module->sha256,digest,32)) {
+                b->image=malloc(size);b->changed=calloc((size+7u)/8u,1);
+                if (!b->image || !b->changed) {
+                    free(b->image);free(b->changed);b->image=b->changed=NULL;
+                    fprintf(stderr,"[native-module] cannot retain instruction guards for %s; using counted interpreter\n",module->name);
+                    return NULL;
+                }
+                memcpy(b->image,p,size);b->changed_bytes=0;
                 b->module=module;b->valid=1;b->epoch=++epoch;stats.bindings++;stats.active++;
                 event(b,CDI_NATIVE_BIND);
                 return b;
@@ -173,15 +230,25 @@ static Binding *resolve(uint32_t address) {
     }
     return NULL;
 }
+static int instruction_matches(const Binding *b,uint32_t address) {
+    /* Original full-image admission already proves every instruction until a
+     * write changes bytes. Keep that common path free of map scans/copies. */
+    if (!b->changed_bytes) return 1;
+    uint32_t offset=address-b->base;
+    if (!b->module->instruction_size) return 0;
+    unsigned size=b->module->instruction_size(offset);
+    if (!size || size>b->size-offset) return 0;
+    return !memcmp(ram(address,size),b->image+offset,size);
+}
 int cdi_native_has_address(uint32_t address) {
     if (!g_cdi_native_module_count || (address&1)) return 0;
     Binding *b=resolve(address);
-    return b && b->module->has_offset(address-b->base);
+    return b && b->module->has_offset(address-b->base) && instruction_matches(b,address);
 }
 int cdi_native_dispatch(uint32_t address) {
     if (!g_cdi_native_module_count || (address&1)) return 0;
     Binding *b=resolve(address);
-    if (!b || !b->module->has_offset(address-b->base)) return 0;
+    if (!b || !b->module->has_offset(address-b->base) || !instruction_matches(b,address)) return 0;
     stats.dispatches++;
     return b->module->dispatch(b->base,address-b->base);
 }
@@ -202,7 +269,7 @@ int cdi_native_job_binding(const CdiNativeModule *module, uint32_t caller,
                           uint32_t *base, uint64_t *token) {
     for (uint32_t i=0;i<binding_count;i++) {
         const Binding *b=&bindings[i];
-        if (b->valid && b->module==module && caller>=b->base && caller-b->base<b->size) {
+        if (b->valid && !b->changed_bytes && b->module==module && caller>=b->base && caller-b->base<b->size) {
             *base=b->base;*token=(b->epoch<<16)|(i+1);return 1;
         }
     }
@@ -221,7 +288,8 @@ int cdi_native_instruction_valid(uint32_t address,CdiNativeDispatch expected,uin
     if (!slot || slot>binding_count) return 0;
     const Binding *b=&bindings[slot-1];
     return b->valid && b->epoch==(token>>16) && b->module->dispatch==expected &&
-           !(address&1) && address>=b->base && address-b->base<b->size;
+           !(address&1) && address>=b->base && address-b->base<b->size &&
+           instruction_matches(b,address);
 }
 void cdi_native_state(CdiNativeState *out) { *out=stats; }
 int cdi_native_events(CdiNativeEvent *out,int capacity,uint64_t from,uint64_t *total,uint64_t *oldest) {

@@ -123,6 +123,7 @@ extern int g_fallback_reason;
 /* Hot path: one call per interpreted instruction (from m68k_interp_step), after
  * the trace-ring sample. Aggregates by PC + g_fallback_reason + region. */
 void debug_trace_interp(uint32_t pc);
+uint64_t debug_interpreted_instructions(void);
 
 /* ---- Uncovered-entry collection (trace-guided discovery) ----
  * Every control-flow entry absent from both the exact function table and async

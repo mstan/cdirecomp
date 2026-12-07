@@ -35,7 +35,7 @@ static uint32_t subtract(uint32_t left,uint32_t right,unsigned bits) {
     return result;
 }
 static void account(unsigned cycles) {
-    g_native_insn_count++;g_cycle_accumulator+=cycles;g_audio_cycle_counter+=cycles;
+    g_hle_operation_count++;g_cycle_accumulator+=cycles;g_audio_cycle_counter+=cycles;
     if(g_cycle_accumulator>=g_vblank_threshold)glue_check_vblank();
 }
 static int fallback(void) {
