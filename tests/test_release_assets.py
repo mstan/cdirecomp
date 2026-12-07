@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from package_runtime_release import collect_assets, audit_archive, audit_player_profile
+from package_runtime_release import collect_assets, audit_archive, audit_player_profile, parse_pe_imports
 import hashlib
 import json
 import zipfile
@@ -94,6 +94,13 @@ class PlayerProfile(unittest.TestCase):
             sidecar.write_text(json.dumps(record))
             with self.assertRaises(SystemExit):
                 audit_player_profile(runtime,"CDIRECOMP_DEVELOPMENT:BOOL=OFF\n")
+
+    def test_pe_import_tables_are_parsed(self):
+        headers=("\tDLL Name: WS2_32.dll\n\tvma:     Ordinal  Hint  Member-Name  Bound-To\n"
+                 "\t0335c000  <none>  0059  WSAStartup\n\t0335c008  <none>  00a3  bind\n\n"
+                 "\tDLL Name: ws2_32.dll\n\tvma:  Hint/Ord Member-Name Bound-To\n"
+                 "\t2c5d4\t   33  listen\n\n")
+        self.assertEqual(parse_pe_imports(headers),{"wsastartup","bind","listen"})
 
     def test_debug_server_text_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

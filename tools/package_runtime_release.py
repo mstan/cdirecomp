@@ -88,25 +88,34 @@ def audit_runtime(runtime: Path, dependency_names: set[str]) -> None:
         fail(f"development/oracle marker found in runtime: {leaked}")
 
 
+def parse_pe_imports(headers: str) -> set[str]:
+    """Lower-case imported function names from `objdump -p` PE output.
+
+    Accepts both table layouts: `vma Hint Member-Name` and
+    `vma Ordinal Hint Member-Name` (ordinal `<none>` for by-name imports)."""
+    names = set()
+    in_table = False
+    for line in headers.splitlines():
+        if "DLL Name:" in line:
+            in_table = True
+        elif not line.strip():
+            in_table = False
+        elif in_table:
+            tokens = line.split()
+            if len(tokens) >= 3 and re.fullmatch(r"[0-9a-fA-F]+", tokens[0]):
+                names.add(tokens[-1].lower())
+    return names
+
+
 def imported_functions(runtime: Path) -> set[str]:
     """Lower-case names of functions the binary imports (PE or ELF)."""
     objdump = pe_dump_tool()
     headers = subprocess.run([objdump, "-p", str(runtime)], check=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True).stdout
-    names = set()
     if "DLL Name:" in headers:
-        in_table = False
-        for line in headers.splitlines():
-            if "DLL Name:" in line:
-                in_table = True
-            elif not line.strip():
-                in_table = False
-            elif in_table:
-                match = re.match(r"\s*[0-9a-fA-F]+\s+\d+\s+(\S+)", line)
-                if match:
-                    names.add(match.group(1).lower())
-        return names
+        return parse_pe_imports(headers)
+    names = set()
     dynamic = subprocess.run([objdump, "-T", str(runtime)], check=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True).stdout
