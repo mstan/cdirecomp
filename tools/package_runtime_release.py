@@ -23,6 +23,13 @@ FORBIDDEN_MARKERS = (b"cedimu", b"clown68000", b"cdioracle", b"cdi_oracle")
 FORBIDDEN_BUILD_MARKERS = (
     "cedimu", "clown68000", "clowncommon", "cdi_oracle", "oracle/cdi_oracle", "recompiler/src/",
 )
+# Text that exists only in the development debug server and its holds.
+DEVELOPMENT_MARKERS = (
+    b"shared diagnostics transport", b"rings live on", b"frozen at fault",
+    b"dispatch_miss_info",
+)
+# A debug listener needs these; a player build imports none of them.
+LISTENER_FUNCTIONS = {"listen", "accept", "accept4", "wsaaccept", "acceptex"}
 FORBIDDEN_SUFFIXES = {
     ".rom", ".bin", ".cue", ".iso", ".map", ".obj", ".o", ".pdb",
     ".lib", ".exp", ".ilk", ".log", ".py", ".pyc",
@@ -81,6 +88,64 @@ def audit_runtime(runtime: Path, dependency_names: set[str]) -> None:
         fail(f"development/oracle marker found in runtime: {leaked}")
 
 
+def parse_pe_imports(headers: str) -> set[str]:
+    """Lower-case imported function names from `objdump -p` PE output.
+
+    Accepts both table layouts: `vma Hint Member-Name` and
+    `vma Ordinal Hint Member-Name` (ordinal `<none>` for by-name imports)."""
+    names = set()
+    in_table = False
+    for line in headers.splitlines():
+        if "DLL Name:" in line:
+            in_table = True
+        elif not line.strip():
+            in_table = False
+        elif in_table:
+            tokens = line.split()
+            if len(tokens) >= 3 and re.fullmatch(r"[0-9a-fA-F]+", tokens[0]):
+                names.add(tokens[-1].lower())
+    return names
+
+
+def imported_functions(runtime: Path) -> set[str]:
+    """Lower-case names of functions the binary imports (PE or ELF)."""
+    objdump = pe_dump_tool()
+    headers = subprocess.run([objdump, "-p", str(runtime)], check=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True).stdout
+    if "DLL Name:" in headers:
+        return parse_pe_imports(headers)
+    names = set()
+    dynamic = subprocess.run([objdump, "-T", str(runtime)], check=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True).stdout
+    for line in dynamic.splitlines():
+        if "*UND*" in line:
+            names.add(line.split()[-1].split("@")[0].lower())
+    return names
+
+
+def audit_player_profile(runtime: Path, cache_text: str) -> None:
+    """Refuse anything but a CDIRECOMP_DEVELOPMENT=OFF player build."""
+    if "CDIRECOMP_DEVELOPMENT:BOOL=OFF" not in cache_text:
+        fail("player releases must be configured with CDIRECOMP_DEVELOPMENT=OFF; "
+             "this build keeps the development rings and TCP debug server")
+    from build_provenance import verify
+    try:
+        record = verify(runtime)
+    except (OSError, ValueError) as error:
+        fail(f"build record: {error}")
+    if record["development"] is not False:
+        fail("build record says CDIRECOMP_DEVELOPMENT=ON; refusing to package a development build")
+    binary = runtime.read_bytes().lower()
+    leaked = [marker.decode("ascii") for marker in DEVELOPMENT_MARKERS if marker in binary]
+    if leaked:
+        fail(f"development debug-server text found in runtime: {leaked}")
+    listener = sorted(imported_functions(runtime) & LISTENER_FUNCTIONS)
+    if listener:
+        fail(f"runtime imports listener functions: {listener}")
+
+
 def audit_build_graph(runtime: Path, target: str = "CdiRuntime") -> None:
     build_dir = runtime.resolve().parent
     cache = build_dir / "CMakeCache.txt"
@@ -91,6 +156,7 @@ def audit_build_graph(runtime: Path, target: str = "CdiRuntime") -> None:
         fail("runtime was not produced by a CMake Release configuration")
     if "CDI_COSIM_BUILD:BOOL=OFF" not in cache_text:
         fail("runtime release must be built with CDI_COSIM_BUILD=OFF")
+    audit_player_profile(runtime, cache_text)
 
     ninja = shutil.which("ninja")
     if not ninja:
@@ -256,6 +322,7 @@ def main() -> int:
     checksum_path = archive.with_suffix(archive.suffix + ".sha256")
     checksum_path.write_text(f"{checksum}  {archive.name}\n", encoding="ascii")
     print("PASS: Release/OFF native build graph contains no oracle/emulator input")
+    print("PASS: player profile (CDIRECOMP_DEVELOPMENT=OFF): no debug listener, rings or holds")
     print(f"PASS: runtime imports are allowlisted: {sorted(ALLOWED_IMPORTS)}")
     print(f"PASS: archive contains exactly {len(expected)} allowlisted files")
     print(f"WROTE: {archive}")

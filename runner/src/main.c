@@ -86,8 +86,14 @@ int main(int argc, char *argv[]) {
 
     const char *rom_path = NULL;
     const char *disc_path = NULL;
+#if CDIRECOMP_DEVELOPMENT
     int port = 4380;   /* native; optional development oracle on +1 â€” see TCP.md */
     int hold = 0;      /* keep the rings queryable after the run ends */
+#define CDI_DEBUG_STOP_REQUESTED() (g_stop_seq != 0 || g_stop_frame != 0)
+#else
+    /* Player build: no debug server, rings or debug holds exist. */
+#define CDI_DEBUG_STOP_REQUESTED() 0
+#endif
     int exit_on_stop = 0; /* diagnostic one-shot; normal runtime keeps devices live */
     int headless = 0;  /* deterministic tools and unattended environments */
     int player_quit = 0;
@@ -98,7 +104,9 @@ int main(int argc, char *argv[]) {
      * â€” otherwise the spec string would fall through to the `argv[i][0] !=
      * '-'` branch below and get mistaken for rom_path. */
     const char *cosim_inject_spec = NULL;
+#if CDIRECOMP_DEVELOPMENT
     const char *cosim_session = "";
+#endif
     const char *input_script_spec = NULL;
     CdiPlayerConfig player_config;
     char player_config_path[1024] = "";
@@ -107,25 +115,39 @@ int main(int argc, char *argv[]) {
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+#if CDIRECOMP_DEVELOPMENT
             printf("Usage: %s <player.rom> --disc <game.cue> [--launcher|--no-launcher] [--headless] [--port N] [--stop-frame N]\n",argv[0]);
+#else
+            printf("Usage: %s <player.rom> --disc <game.cue> [--launcher|--no-launcher] [--headless]\n",argv[0]);
+#endif
             return 0;
         }
         if (!strcmp(argv[i], "--version")) {
             printf("%s %s\n",CDI_PRODUCT_NAME,CDI_PRODUCT_VERSION);
             return 0;
         }
+#if CDIRECOMP_DEVELOPMENT
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--hold")) hold = 1;
+        else if (!strcmp(argv[i], "--fault-hold")) g_hold_on_fault = 1;
+        else if (!strcmp(argv[i], "--stop-seq") && i + 1 < argc) g_stop_seq = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--stop-frame") && i + 1 < argc) g_stop_frame = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--cosim-session") && i + 1 < argc) cosim_session = argv[++i];
+#else
+        if (!strcmp(argv[i], "--port") || !strcmp(argv[i], "--hold") ||
+            !strcmp(argv[i], "--fault-hold") || !strcmp(argv[i], "--stop-seq") ||
+            !strcmp(argv[i], "--stop-frame") || !strcmp(argv[i], "--cosim-session")) {
+            fprintf(stderr, "[cdi] %s needs a development build; this player build has "
+                            "no debug server, rings or debug holds\n", argv[i]);
+            return 2;
+        }
+#endif
         else if (!strcmp(argv[i], "--exit-on-stop")) exit_on_stop = 1;
         else if (!strcmp(argv[i], "--headless")) headless = 1;
         else if (!strcmp(argv[i], "--launcher")) show_launcher = 1;
         else if (!strcmp(argv[i], "--no-launcher")) show_launcher = -1;
         else if (!strcmp(argv[i], "--disc") && i + 1 < argc) disc_path = argv[++i];
-        else if (!strcmp(argv[i], "--fault-hold")) g_hold_on_fault = 1;
-        else if (!strcmp(argv[i], "--stop-seq") && i + 1 < argc) g_stop_seq = strtoull(argv[++i], NULL, 0);
-        else if (!strcmp(argv[i], "--stop-frame") && i + 1 < argc) g_stop_frame = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--cosim-inject") && i + 1 < argc) cosim_inject_spec = argv[++i];
-        else if (!strcmp(argv[i], "--cosim-session") && i + 1 < argc) cosim_session = argv[++i];
         else if (!strcmp(argv[i], "--input-script") && i + 1 < argc) input_script_spec = argv[++i];
         else if (cdi_capture_parse_arg(argc, argv, &i)) headless = 1;
         else if (argv[i][0] != '-') rom_path = argv[i];
@@ -133,7 +155,7 @@ int main(int argc, char *argv[]) {
 
     cdi_player_config_defaults(&player_config);
     player_preferences_active = getenv("CDI_PLAYER_CONFIG_PATH") != NULL ||
-        (!headless && !g_stop_seq && !g_stop_frame && !input_script_spec && !cosim_inject_spec);
+        (!headless && !CDI_DEBUG_STOP_REQUESTED() && !input_script_spec && !cosim_inject_spec);
     if (player_preferences_active) {
         int loaded;
         const char *config_override = getenv("CDI_PLAYER_CONFIG_PATH");
@@ -197,12 +219,18 @@ int main(int argc, char *argv[]) {
     printf("[video] reference LLE scanout\n");
 #endif
     if (!rom_path) {
+#if CDIRECOMP_DEVELOPMENT
         fprintf(stderr, "usage: CdiRuntime <cdrtos.rom> [--disc image.cue] [--port N] [--hold] [--headless] [--exit-on-stop] [--stop-seq N] [--stop-frame N]\n"
                         "                  [--cosim-inject <seq>:<ram|reg>:<idx>:<xorhex>]\n"
                         "                  [--input-script <frame:mask,...>]\n"
                         "  boots the recompiled CD-RTOS system ROM.\n"
                         "  --hold: keep the process (and the debug rings) alive after\n"
                         "          the run for post-mortem TCP inspection.\n"
+#else
+        fprintf(stderr, "usage: CdiRuntime <cdrtos.rom> [--disc image.cue] [--headless] [--exit-on-stop]\n"
+                        "                  [--input-script <frame:mask,...>]\n"
+                        "  boots the recompiled CD-RTOS system ROM (player build: no debug server).\n"
+#endif
                         "  --exit-on-stop: diagnostic one-shot; exit at the first STOP\n"
                         "          instead of advancing devices until an interrupt.\n"
                         "  --headless: disable the SDL display and physical input frontend.\n"
@@ -311,7 +339,7 @@ int main(int argc, char *argv[]) {
     g_recomp_initial_ssp = reset_ssp;
     /* Player runs follow emulated time in real time. Fixed-sequence co-sim is
      * observational and must free-run deterministically. */
-    runtime_set_realtime_pacing(g_stop_seq == 0 && g_stop_frame == 0 && !cdi_capture_requested());
+    runtime_set_realtime_pacing(!CDI_DEBUG_STOP_REQUESTED() && !cdi_capture_requested());
 
 #ifdef CDI_COSIM
     /* MC-CDI-016: reset RAM page-hash bookkeeping to all-dirty now that
@@ -324,8 +352,10 @@ int main(int argc, char *argv[]) {
 #endif
 
     cdi_capture_begin();
+#if CDIRECOMP_DEVELOPMENT
     debug_server_set_session(cosim_session);
     debug_server_init(port);
+#endif
     cdi_diagnostics_begin(player_config.diagnostics_recording,player_config_path);
     if (input_script_spec && !cdi_input_schedule_configure(input_script_spec)) {
         fprintf(stderr, "[cdi] malformed --input-script '%s' (want frame:mask,...; frames strictly increasing)\n",
@@ -337,11 +367,13 @@ int main(int argc, char *argv[]) {
      * suppress presentation automatically so it cannot add host scheduling
      * noise. Normal execution opens the physical frontend unless requested
      * otherwise. */
-    int frontend_active = !headless && !g_stop_seq && !g_stop_frame;
+    int frontend_active = !headless && !CDI_DEBUG_STOP_REQUESTED();
     if (frontend_active &&
         !cdi_frontend_init(player_config.capture_mouse)) return 1;
 
+#if CDIRECOMP_DEVELOPMENT
     debug_server_frontend_active(frontend_active);
+#endif
 
     /* ---- drive execution from the reset entry ----
      * recomp_call_addr looks the entry up in the generated dispatch table and
@@ -449,8 +481,10 @@ int main(int argc, char *argv[]) {
         }
 
         for (;;) {
+#if CDIRECOMP_DEVELOPMENT
             debug_server_poll();
             if(debug_server_quit_requested()){player_quit=1;break;}
+#endif
             uint32_t target;
             if (frontend_active && !cdi_frontend_pump()) {
                 player_quit = 1;
@@ -530,6 +564,7 @@ int main(int argc, char *argv[]) {
 
     runtime_report_execution();
 
+#if CDIRECOMP_DEVELOPMENT
     if (hold) {
         printf("[cdi] --hold: rings live on :%d for inspection. Ctrl-C to exit.\n", port);
         fflush(stdout);
@@ -541,6 +576,7 @@ int main(int argc, char *argv[]) {
 #endif
         }
     }
+#endif
     if (frontend_active) cdi_frontend_shutdown();
     if (player_preferences_active && !nvram_save_sram(nvram_path)) {
         fprintf(stderr, "[nvram] cannot save battery image %s\n", nvram_path);

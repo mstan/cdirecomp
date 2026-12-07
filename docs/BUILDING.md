@@ -35,4 +35,8 @@ Export-layout options and observed module seeds are game facts. The named-offset
 
 Each `CDI_*_BACKEND` selects `LLE` or `HLE` at build time: VIDEO, LOADER, DRAWING, MEMORY, SERVICE, STREAMING, BOARD and GPU. Engine and consumer defaults are HLE. Reference alternatives are retained for explicitly requested accuracy work. `CDI_COSIM_BUILD=OFF` excludes co-simulation instrumentation from release builds.
 
+## Build profiles
+
+`CDIRECOMP_DEVELOPMENT` (default `ON`) is the development profile for quick, review and tooling builds: the always-on diagnostic rings, the TCP debug server (`TCP.md`) and its holds are compiled in. Player/release builds configure `-DCDIRECOMP_DEVELOPMENT=OFF -DCDI_COSIM_BUILD=OFF`: no ring is recorded and no listener exists; the interrupt safepoint, the counted interpreter fallback, the exit execution report, mods and saves are unchanged. The build record (`<runtime>.build.json`, `"development"`) carries the value, and the release packagers refuse any build that is not `OFF`.
+
 Build artifacts and generated data are disposable. Native saves and settings are not: do not delete an old build directory without checking its contents.

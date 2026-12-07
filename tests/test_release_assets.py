@@ -5,7 +5,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from package_runtime_release import collect_assets, audit_archive
+from package_runtime_release import collect_assets, audit_archive, audit_player_profile, parse_pe_imports
+import hashlib
+import json
 import zipfile
 import os
 import warnings
@@ -60,5 +62,50 @@ class LauncherAssets(unittest.TestCase):
                     bundle.writestr("CdiMenu.exe",b"fixture")
                     bundle.writestr("CdiMenu.exe",b"fixture")
             with self.assertRaises(SystemExit):audit_archive(duplicate,{"CdiMenu.exe"},"","CdiMenu.exe")
+
+class PlayerProfile(unittest.TestCase):
+    """Release packagers refuse development (rings + TCP debug server) builds."""
+    def runtime(self,root,development,payload=b"player fixture"):
+        runtime=root/"CdiRuntime.exe";runtime.write_bytes(payload)
+        source=root/"input.c";source.write_text("int fixture;\n")
+        digest=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
+        (root/"CdiRuntime.exe.build.json").write_text(json.dumps({"schema":2,
+            "runtime_sha256":digest(runtime),"development":development,
+            "inputs":[{"path":str(source),"sha256":digest(source)}]}))
+        return runtime
+
+    def test_development_record_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime=self.runtime(Path(directory),True)
+            with self.assertRaises(SystemExit):
+                audit_player_profile(runtime,"CDIRECOMP_DEVELOPMENT:BOOL=OFF\n")
+
+    def test_development_configuration_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime=self.runtime(Path(directory),False)
+            with self.assertRaises(SystemExit):
+                audit_player_profile(runtime,"CDIRECOMP_DEVELOPMENT:BOOL=ON\n")
+
+    def test_record_without_profile_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);runtime=self.runtime(root,False)
+            sidecar=root/"CdiRuntime.exe.build.json"
+            record=json.loads(sidecar.read_text());del record["development"];record["schema"]=1
+            sidecar.write_text(json.dumps(record))
+            with self.assertRaises(SystemExit):
+                audit_player_profile(runtime,"CDIRECOMP_DEVELOPMENT:BOOL=OFF\n")
+
+    def test_pe_import_tables_are_parsed(self):
+        headers=("\tDLL Name: WS2_32.dll\n\tvma:     Ordinal  Hint  Member-Name  Bound-To\n"
+                 "\t0335c000  <none>  0059  WSAStartup\n\t0335c008  <none>  00a3  bind\n\n"
+                 "\tDLL Name: ws2_32.dll\n\tvma:  Hint/Ord Member-Name Bound-To\n"
+                 "\t2c5d4\t   33  listen\n\n")
+        self.assertEqual(parse_pe_imports(headers),{"wsastartup","bind","listen"})
+
+    def test_debug_server_text_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime=self.runtime(Path(directory),False,b"[fault-hold] frozen at fault; rings live on :%d")
+            with self.assertRaises(SystemExit):
+                audit_player_profile(runtime,"CDIRECOMP_DEVELOPMENT:BOOL=OFF\n")
 
 if __name__=="__main__":unittest.main()

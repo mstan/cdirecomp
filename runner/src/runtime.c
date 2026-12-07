@@ -111,7 +111,9 @@ void recomp_top_resume(uint32_t addr) {
      * PC belongs to RAM or to a genuinely undiscovered ROM CFG. Record only
      * that exact entry, not every instruction the interpreter subsequently
      * executes. */
+#if CDIRECOMP_DEVELOPMENT
     debug_record_indirect_target(addr);
+#endif
     genesis_log_dispatch_miss(addr);
     /* Attribute this interpreter run: a bus/exception handler dispatched via the
      * trampoline carries a one-shot reason; otherwise it's a plain depth-0 target. */
@@ -231,14 +233,18 @@ void cdi_irq_raise(uint8_t level) {
     if (!level || level > 7) return;
     s_irq_external_vector[level] = 0;
     g_irq_pending |= (1u << level);
+#if CDIRECOMP_DEVELOPMENT
     debug_record_irq_raise(level);
+#endif
 }
 
 void cdi_irq_raise_vector(uint8_t level, uint8_t vector) {
     if (!level || level > 7) return;
     s_irq_external_vector[level] = vector;
     g_irq_pending |= (1u << level);
+#if CDIRECOMP_DEVELOPMENT
     debug_record_irq_raise(level);
+#endif
 }
 
 void cdi_irq_clear(uint8_t level) {
@@ -257,7 +263,9 @@ void cdi_irq_raise_onchip(uint8_t input) {
 void cdi_irq_raise_onchip_level(uint8_t level) {
     if (!level || level > 7) return;
     s_irq_onchip_pending |= 1u << level;
+#if CDIRECOMP_DEVELOPMENT
     debug_record_irq_raise(level);
+#endif
 }
 
 /* ---- Dispatch-miss monitor ---- */
@@ -287,7 +295,9 @@ void genesis_log_dispatch_miss(uint32_t addr) {
  * that left a return address on the guest stack, so interpret from there. */
 int game_dispatch_override(uint32_t addr) {
     if (cdi_native_dispatch(addr)) { g_call_was_hybrid=0;return 1; }
+#if CDIRECOMP_DEVELOPMENT
     debug_record_indirect_target(addr);   /* trace-guided discovery seed */
+#endif
     return hybrid_enter(addr, m68k_read32(g_cpu.A[7]));
 }
 

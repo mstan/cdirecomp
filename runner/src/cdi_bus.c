@@ -62,7 +62,9 @@ static void bus_fault(const char *op, uint32_t addr, int bits) {
     /* The executed path INTO the fault — turns a final-register dump into a
      * trail (DEBUG.md first-divergence). Always-on ring; no arming needed. */
     debug_dump_fault_trail("unmapped bus access");
+#if CDIRECOMP_DEVELOPMENT
     if (g_hold_on_fault) cdi_fault_hold();   /* keep rings queryable for diffing */
+#endif
     abort();
 }
 
@@ -130,13 +132,20 @@ uint32_t m68k_read32(uint32_t addr) {
 }
 
 /* ---- writes (big-endian) ---- */
+#if CDIRECOMP_DEVELOPMENT
 /* When set, the store ring suppresses recording — used so a 32-bit write logs a
  * single 4-byte record rather than the two 16-bit writes it decomposes into. */
 static int s_store_suppress = 0;
+#define STORE_RECORD(addr, val, size) \
+    do { if (!s_store_suppress) debug_trace_store((addr), (val), (size)); } while (0)
+#else
+/* Player builds record no store ring. */
+#define STORE_RECORD(addr, val, size) ((void)0)
+#endif
 
 void m68k_write8(uint32_t addr, uint8_t val) {
     g_last_access_addr = addr;
-    if (!s_store_suppress) debug_trace_store(addr, val, 1);
+    STORE_RECORD(addr, val, 1);
     uint8_t *p = ram_ptr(addr);
     if (p) {
         *p = val;
@@ -159,7 +168,7 @@ void m68k_write8(uint32_t addr, uint8_t val) {
 }
 void m68k_write16(uint32_t addr, uint16_t val) {
     g_last_access_addr = addr;
-    if (!s_store_suppress) debug_trace_store(addr, val, 2);
+    STORE_RECORD(addr, val, 2);
     uint8_t *p = ram_ptr(addr);
     if (p) {
         p[0] = (uint8_t)(val >> 8); p[1] = (uint8_t)val;
@@ -181,14 +190,21 @@ void m68k_write16(uint32_t addr, uint16_t val) {
     }
 }
 void m68k_write32(uint32_t addr, uint32_t val) {
+#if CDIRECOMP_DEVELOPMENT
     s_store_suppress = 1;
+#endif
     m68k_write16(addr,     (uint16_t)(val >> 16));
     m68k_write16(addr + 2, (uint16_t)val);
+#if CDIRECOMP_DEVELOPMENT
     s_store_suppress = 0;
+#endif
     g_last_access_addr = addr;   /* operand-base EA, not the +2 of the low word */
+#if CDIRECOMP_DEVELOPMENT
     debug_trace_store(addr, val, 4);
+#endif
 }
 
+#if CDIRECOMP_DEVELOPMENT
 /* Side-effect-free read for the debug surface: RAM and ROM only. MMIO and
  * unmapped addresses return 0 with a 0 result (a real read could change device
  * state, so the debugger must never route through the live accessors). */
@@ -199,3 +215,4 @@ int debug_peek8(uint32_t addr, uint8_t *out) {
     *out = 0;
     return 0;
 }
+#endif /* CDIRECOMP_DEVELOPMENT */
