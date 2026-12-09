@@ -131,6 +131,7 @@ typedef struct {
     uint64_t  host_work_ns, host_wait_ns, host_present_ns, field_period_ns;
     uint64_t  ciap_device_ns, ciap_isr_ns, ciap_overlap_ns;
     uint32_t  ciap_entries, ciap_returns, ciap_depth, cost_errors;
+    uint64_t driver_requests[2];
     uint32_t  mcd_count;
     uint64_t  mcd_hash;
     /* TODO MC-CDI-015: MCD212 plane/region regs, CDIC state, IKAT input,
@@ -143,6 +144,10 @@ static uint32_t s_mcd_count = 0;
 static uint64_t s_mcd_hash = 0x14650FB0739D0383ULL;
 static atomic_ullong s_pause_at_frame;
 static void debug_pause_hold(void);
+/* Reached request census for the currently compiled ciapdriv program. This
+ * identifies original entries only; it does not install a native service or
+ * select HLE from an image hash. Frame bitsets refer to stable table indices. */
+static uint64_t s_driver_frame_requests[2];
 /* One CPU thread owns these accumulators. Nested waits are excluded once;
  * device work inside an ISR is recorded as overlap, not counted twice. */
 static struct {
@@ -226,6 +231,9 @@ void debug_ring_capture_frame(void) {
     r->ciap_overlap_ns=s_cost.overlap;
     r->ciap_entries=s_cost.entries;r->ciap_returns=s_cost.returns;
     r->ciap_depth=s_cost.depth;r->cost_errors=s_cost.errors;
+    r->driver_requests[0]=s_driver_frame_requests[0];
+    r->driver_requests[1]=s_driver_frame_requests[1];
+    s_driver_frame_requests[0]=s_driver_frame_requests[1]=0;
     s_cost.work=s_cost.wait=s_cost.present=s_cost.device=s_cost.isr=s_cost.overlap=0;
     s_cost.entries=s_cost.returns=s_cost.errors=0;
     s_mcd_count = 0;
@@ -306,6 +314,61 @@ static uint16_t debug_peek_be16(uint32_t addr) {
     uint8_t b0 = 0, b1 = 0;
     debug_peek8(addr, &b0); debug_peek8(addr + 1, &b1);
     return ((uint16_t)b0 << 8) | (uint16_t)b1;
+}
+
+enum { DRIVER_REQUEST_CAPACITY=128 };
+typedef struct {
+    uint64_t frame;
+    uint32_t caller,sp,d0,d2,d3,a0,a1,a2,a4,a6;
+    uint8_t path_mode,path_mode_valid;
+} DriverRequestSample;
+typedef struct {
+    uint64_t calls;
+    uint16_t selector;
+    uint8_t entry,path_mode;
+    DriverRequestSample first,last;
+} DriverRequest;
+static DriverRequest s_driver_requests[DRIVER_REQUEST_CAPACITY];
+static uint32_t s_driver_request_count;
+static uint64_t s_driver_request_calls[7],s_driver_request_overflow;
+static const uint32_t driver_request_pc[]={
+    0x4278ac,0x427d4e,0x427836,0x427f9c,0x427fae,0x428c5c,0x427840
+};
+static const char *const driver_request_name[]={
+    "Init","Read","Write","GetStat","SetStat","Term","Error"
+};
+static void driver_request_census(const CdiTraceRecord *trace) {
+    uint32_t pc=trace->cpu.PC;
+    if(pc<0x4277ea || pc>=0x42c798)return;
+    unsigned entry=0;
+    while(entry<7 && driver_request_pc[entry]!=pc)entry++;
+    if(entry==7)return;
+    s_driver_request_calls[entry]++;
+    uint8_t mode=255;
+    int valid=debug_peek8(trace->cpu.A[1]+0x81u,&mode);
+    uint16_t selector=(entry==3 || entry==4)?(uint16_t)trace->cpu.D[0]:0;
+    uint32_t index=0;
+    while(index<s_driver_request_count &&
+          (s_driver_requests[index].entry!=entry ||
+           s_driver_requests[index].selector!=selector ||
+           s_driver_requests[index].path_mode!=mode))index++;
+    if(index==DRIVER_REQUEST_CAPACITY){s_driver_request_overflow++;return;}
+    if(index==s_driver_request_count) {
+        s_driver_request_count++;
+        s_driver_requests[index].entry=(uint8_t)entry;
+        s_driver_requests[index].selector=selector;
+        s_driver_requests[index].path_mode=mode;
+    }
+    DriverRequestSample sample={
+        .frame=g_frame_count+1,.caller=trace->a7_top,.sp=trace->cpu.A[7],
+        .d0=trace->cpu.D[0],.d2=trace->cpu.D[2],.d3=trace->cpu.D[3],
+        .a0=trace->cpu.A[0],.a1=trace->cpu.A[1],.a2=trace->cpu.A[2],
+        .a4=trace->cpu.A[4],.a6=trace->cpu.A[6],
+        .path_mode=mode,.path_mode_valid=(uint8_t)valid};
+    DriverRequest *row=&s_driver_requests[index];
+    if(!row->calls)row->first=sample;
+    row->calls++;row->last=sample;
+    s_driver_frame_requests[index/64]|=UINT64_C(1)<<(index%64);
 }
 
 /* When non-zero, freeze the run once this many blocks have been traced, leaving
@@ -403,6 +466,7 @@ void debug_trace_block(void) {
     r->frame = (uint32_t)g_frame_count;
     r->total_cyc = g_total_cycles;
     r->a7_top = debug_peek_be32(g_cpu.A[7]);
+    driver_request_census(r);
 #ifdef CDI_COSIM
     /* MC-CDI-016: incremental page-hash of both RAM banks (COSIM-SPEC.md
      * §3a) — O(pages dirtied since the last capture), kept off the hot path
@@ -802,6 +866,35 @@ static void resp_audio_state(char *out, int outlen) {
 /* Completed-frame history is the video-domain equivalent of the instruction
  * trace ring.  It lets a native/oracle framebuffer mismatch be localized to
  * its first field without repeatedly arming and rerunning either observer. */
+static int request_sample_json(const DriverRequestSample *s,char *out,int length) {
+    return snprintf(out,length,
+        "{\"frame\":%llu,\"caller\":%u,\"sp\":%u,\"d0\":%u,\"d2\":%u,\"d3\":%u,"
+        "\"a0\":%u,\"a1\":%u,\"a2\":%u,\"a4\":%u,\"a6\":%u,\"path_mode\":%u,\"path_mode_valid\":%u}",
+        (unsigned long long)s->frame,s->caller,s->sp,s->d0,s->d2,s->d3,
+        s->a0,s->a1,s->a2,s->a4,s->a6,s->path_mode,s->path_mode_valid);
+}
+static void resp_driver_requests(const char *line,char *out,int outlen) {
+    uint64_t from=0,count=32;json_int(line,"from",&from);json_int(line,"count",&count);
+    if(count>32)count=32;
+    int n=snprintf(out,outlen,"{\"ok\":true,\"program\":\"ciapdriv@4277ea\","
+        "\"total\":%u,\"overflow\":%llu,\"calls\":[",s_driver_request_count,
+        (unsigned long long)s_driver_request_overflow);
+    for(unsigned i=0;i<7;i++)n+=snprintf(out+n,outlen-n,"%s%llu",i?",":"",(unsigned long long)s_driver_request_calls[i]);
+    n+=snprintf(out+n,outlen-n,"],\"records\":[");
+    unsigned emitted=0;
+    for(uint64_t i=from;i<s_driver_request_count && emitted<count && n<outlen-1200;i++) {
+        const DriverRequest *r=&s_driver_requests[i];
+        n+=snprintf(out+n,outlen-n,"%s{\"index\":%u,\"entry\":\"%s\",\"selector\":%u,"
+            "\"path_mode\":%u,\"calls\":%llu,\"first\":",emitted?",":"",(unsigned)i,
+            driver_request_name[r->entry],r->selector,r->path_mode,(unsigned long long)r->calls);
+        n+=request_sample_json(&r->first,out+n,outlen-n);
+        n+=snprintf(out+n,outlen-n,",\"last\":");
+        n+=request_sample_json(&r->last,out+n,outlen-n);
+        n+=snprintf(out+n,outlen-n,"}");emitted++;
+    }
+    snprintf(out+n,outlen-n,"]}");
+}
+
 static void resp_frame_hashes(const char *line, char *out, int outlen) {
     uint64_t from = 0, count = 64;
     int have_from = json_int(line, "from", &from);
@@ -814,7 +907,7 @@ static void resp_frame_hashes(const char *line, char *out, int outlen) {
     int n = snprintf(out, outlen, "{\"ok\":true,\"total\":%llu,\"records\":[",
                      (unsigned long long)total);
     uint64_t emitted = 0;
-    for (uint64_t i = start; i < total && emitted < count && n < outlen - 640; i++) {
+    for (uint64_t i = start; i < total && emitted < count && n < outlen - 896; i++) {
         CdiFrameRecord r = s_frame_ring[i % CDI_FRAME_RING_LEN];
         if (have_from && r.frame < from) continue;
         n += snprintf(out + n, outlen - n,
@@ -823,14 +916,16 @@ static void resp_frame_hashes(const char *line, char *out, int outlen) {
                       "\"mcd_fnv1a\":\"%016llx\","
                       "\"host_work_ns\":%llu,\"host_wait_ns\":%llu,\"host_present_ns\":%llu,\"period_ns\":%llu,"
                       "\"ciap_device_ns\":%llu,\"ciap_isr_ns\":%llu,\"ciap_overlap_ns\":%llu,"
-                      "\"ciap_entries\":%u,\"ciap_returns\":%u,\"ciap_depth\":%u,\"cost_errors\":%u}",
+                      "\"ciap_entries\":%u,\"ciap_returns\":%u,\"ciap_depth\":%u,\"cost_errors\":%u,"
+                      "\"driver_requests_lo\":\"%016llx\",\"driver_requests_hi\":\"%016llx\"}",
                       emitted ? "," : "", (unsigned long long)r.frame,
                       r.width, r.height, (unsigned long long)r.argb_hash,
                       r.mcd_count, (unsigned long long)r.mcd_hash,
                       (unsigned long long)r.host_work_ns,(unsigned long long)r.host_wait_ns,
                       (unsigned long long)r.host_present_ns,(unsigned long long)r.field_period_ns,(unsigned long long)r.ciap_device_ns,
                       (unsigned long long)r.ciap_isr_ns,(unsigned long long)r.ciap_overlap_ns,
-                      r.ciap_entries,r.ciap_returns,r.ciap_depth,r.cost_errors);
+                      r.ciap_entries,r.ciap_returns,r.ciap_depth,r.cost_errors,
+                      (unsigned long long)r.driver_requests[0],(unsigned long long)r.driver_requests[1]);
         emitted++;
     }
     snprintf(out + n, outlen - n, "]}");
@@ -1471,6 +1566,7 @@ static int handle_line(const char *line, char *out, int outlen) {
     else if (!strcmp(cmd, "audio_state"))    resp_audio_state(out, outlen);
     else if (!strcmp(cmd, "render_state")) cdi_render_profile_state(out,outlen);
     else if (!strcmp(cmd, "frame_hashes"))   resp_frame_hashes(line, out, outlen);
+    else if (!strcmp(cmd, "driver_requests")) resp_driver_requests(line,out,outlen);
     else if (!strcmp(cmd, "video_scanline")) resp_video_scanline(line, out, outlen);
     else if (!strcmp(cmd, "video_plane"))    resp_video_plane(line, out, outlen);
     else if (!strcmp(cmd, "video_state"))    resp_video_state(out, outlen);

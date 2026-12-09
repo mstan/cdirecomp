@@ -59,3 +59,11 @@ split at field boundaries and waits excluded. The combined upper bound is
 `ciap_device_ns + ciap_isr_ns - ciap_overlap_ns`; device work nested in a handler
 is charged once. Entry/return/depth/error counters expose incomplete spans.
 These are host times, not guest cycles or proof of a performance improvement.
+
+
+`driver_requests` exposes the bounded development census at the original
+ciapdriv seven-entry request table: selector/path mode, cumulative calls and
+first/last register samples. Completed frame records contain bitsets into that
+stable128-row table, allowing any later chosen contiguous window to be queried
+without embedding a title or window into collection. Overflow is explicit.
+This is a reached-entry census, not an HLE implementation or a cost estimate.
