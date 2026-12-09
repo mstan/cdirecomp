@@ -351,6 +351,9 @@ int main(int argc, char *argv[]) {
     if (cosim_inject_spec) cdi_cosim_set_inject(cosim_inject_spec);
 #endif
 
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_start();
+#endif
     cdi_capture_begin();
 #if CDIRECOMP_DEVELOPMENT
     debug_server_set_session(cosim_session);

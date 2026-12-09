@@ -128,6 +128,9 @@ typedef struct {
     uint16_t  width;
     uint16_t  height;
     uint64_t  argb_hash;
+    uint64_t  host_work_ns, host_wait_ns, host_present_ns, field_period_ns;
+    uint64_t  ciap_device_ns, ciap_isr_ns, ciap_overlap_ns;
+    uint32_t  ciap_entries, ciap_returns, ciap_depth, cost_errors;
     uint32_t  mcd_count;
     uint64_t  mcd_hash;
     /* TODO MC-CDI-015: MCD212 plane/region regs, CDIC state, IKAT input,
@@ -140,6 +143,58 @@ static uint32_t s_mcd_count = 0;
 static uint64_t s_mcd_hash = 0x14650FB0739D0383ULL;
 static atomic_ullong s_pause_at_frame;
 static void debug_pause_hold(void);
+/* One CPU thread owns these accumulators. Nested waits are excluded once;
+ * device work inside an ISR is recorded as overlap, not counted twice. */
+static struct {
+    uint64_t last, work, wait, present, device, isr, overlap, period;
+    uint32_t wait_depth, present_depth, device_depth, depth, entries, returns, errors;
+    uint32_t frame_sp[16];
+} s_cost;
+static uint64_t cost_now(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER now;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    uint64_t f=(uint64_t)frequency.QuadPart,t=(uint64_t)now.QuadPart;
+    return (t/f)*UINT64_C(1000000000)+(t%f)*UINT64_C(1000000000)/f;
+#else
+    struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
+    return (uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
+#endif
+}
+static void cost_flush(void) {
+    uint64_t now=cost_now(),elapsed=s_cost.last ? now-s_cost.last : 0;
+    s_cost.last=now;
+    if(s_cost.wait_depth){s_cost.wait+=elapsed;return;}
+    s_cost.work+=elapsed;
+    if(s_cost.present_depth)s_cost.present+=elapsed;
+    if(s_cost.device_depth)s_cost.device+=elapsed;
+    if(s_cost.depth)s_cost.isr+=elapsed;
+    if(s_cost.depth && s_cost.device_depth)s_cost.overlap+=elapsed;
+}
+void debug_cost_start(void){memset(&s_cost,0,sizeof s_cost);s_cost.last=cost_now();}
+void debug_cost_period(uint64_t ns){s_cost.period=ns;}
+void debug_cost_device_begin(void){cost_flush();s_cost.device_depth++;}
+void debug_cost_device_end(void){cost_flush();if(s_cost.device_depth)s_cost.device_depth--;else s_cost.errors++;}
+void debug_cost_wait_begin(void){cost_flush();s_cost.wait_depth++;}
+void debug_cost_wait_end(void){cost_flush();if(s_cost.wait_depth)s_cost.wait_depth--;else s_cost.errors++;}
+void debug_cost_present_begin(void){cost_flush();s_cost.present_depth++;}
+void debug_cost_present_end(void){cost_flush();if(s_cost.present_depth)s_cost.present_depth--;else s_cost.errors++;}
+void debug_cost_ciap_begin(uint32_t frame_sp) {
+    cost_flush();s_cost.entries++;
+    if(s_cost.depth>=16){s_cost.errors++;return;}
+    s_cost.frame_sp[s_cost.depth++]=frame_sp;
+}
+static void cost_instruction(uint16_t opcode) {
+    /* RTE ENTRY is the common compiled/interpreted observation point. The
+     * return instruction's own host work is outside this span. Nested RTEs
+     * cannot finish a parent CIAP frame. No extra guest-memory reads. */
+    if(s_cost.depth && opcode==0x4e73u &&
+       g_cpu.A[7]==s_cost.frame_sp[s_cost.depth-1]) {
+        cost_flush();s_cost.depth--;s_cost.returns++;
+    }
+}
 static int s_quit_requested;
 int debug_server_quit_requested(void){return s_quit_requested;}
 
@@ -164,6 +219,15 @@ void debug_ring_capture_frame(void) {
     r->argb_hash = mcd212_framebuffer_hash(&r->width, &r->height, NULL);
     r->mcd_count = s_mcd_count;
     r->mcd_hash = s_mcd_hash;
+    cost_flush();
+    r->host_work_ns=s_cost.work;r->host_wait_ns=s_cost.wait;r->host_present_ns=s_cost.present;
+    r->field_period_ns=s_cost.period;
+    r->ciap_device_ns=s_cost.device;r->ciap_isr_ns=s_cost.isr;
+    r->ciap_overlap_ns=s_cost.overlap;
+    r->ciap_entries=s_cost.entries;r->ciap_returns=s_cost.returns;
+    r->ciap_depth=s_cost.depth;r->cost_errors=s_cost.errors;
+    s_cost.work=s_cost.wait=s_cost.present=s_cost.device=s_cost.isr=s_cost.overlap=0;
+    s_cost.entries=s_cost.returns=s_cost.errors=0;
     s_mcd_count = 0;
     s_mcd_hash = 0x14650FB0739D0383ULL;
     s_frame_widx++;
@@ -335,6 +399,7 @@ void debug_trace_block(void) {
 #endif
     r->cpu = g_cpu;
     r->opcode = debug_peek_be16(g_cpu.PC);
+    cost_instruction(r->opcode);
     r->frame = (uint32_t)g_frame_count;
     r->total_cyc = g_total_cycles;
     r->a7_top = debug_peek_be32(g_cpu.A[7]);
@@ -749,16 +814,23 @@ static void resp_frame_hashes(const char *line, char *out, int outlen) {
     int n = snprintf(out, outlen, "{\"ok\":true,\"total\":%llu,\"records\":[",
                      (unsigned long long)total);
     uint64_t emitted = 0;
-    for (uint64_t i = start; i < total && emitted < count && n < outlen - 128; i++) {
+    for (uint64_t i = start; i < total && emitted < count && n < outlen - 640; i++) {
         CdiFrameRecord r = s_frame_ring[i % CDI_FRAME_RING_LEN];
         if (have_from && r.frame < from) continue;
         n += snprintf(out + n, outlen - n,
                       "%s{\"frame\":%llu,\"width\":%u,\"height\":%u,"
                       "\"argb_fnv1a\":\"%016llx\",\"mcd_count\":%u,"
-                      "\"mcd_fnv1a\":\"%016llx\"}",
+                      "\"mcd_fnv1a\":\"%016llx\","
+                      "\"host_work_ns\":%llu,\"host_wait_ns\":%llu,\"host_present_ns\":%llu,\"period_ns\":%llu,"
+                      "\"ciap_device_ns\":%llu,\"ciap_isr_ns\":%llu,\"ciap_overlap_ns\":%llu,"
+                      "\"ciap_entries\":%u,\"ciap_returns\":%u,\"ciap_depth\":%u,\"cost_errors\":%u}",
                       emitted ? "," : "", (unsigned long long)r.frame,
                       r.width, r.height, (unsigned long long)r.argb_hash,
-                      r.mcd_count, (unsigned long long)r.mcd_hash);
+                      r.mcd_count, (unsigned long long)r.mcd_hash,
+                      (unsigned long long)r.host_work_ns,(unsigned long long)r.host_wait_ns,
+                      (unsigned long long)r.host_present_ns,(unsigned long long)r.field_period_ns,(unsigned long long)r.ciap_device_ns,
+                      (unsigned long long)r.ciap_isr_ns,(unsigned long long)r.ciap_overlap_ns,
+                      r.ciap_entries,r.ciap_returns,r.ciap_depth,r.cost_errors);
         emitted++;
     }
     snprintf(out + n, outlen - n, "]}");
@@ -1483,6 +1555,7 @@ void debug_server_poll(void) {
 }
 void debug_server_frontend_active(int active) {s_frontend_active=active;}
 static void debug_pause_hold(void) {
+    debug_cost_wait_begin();
     cdi_streaming_sync();cdi_loader_sync_cpu();cdi_drawing_sync_cpu();cdi_service_sync_cpu();
     s_debug_held=1;s_resumable_pause=1;
     while(s_resumable_pause) {
@@ -1495,6 +1568,7 @@ static void debug_pause_hold(void) {
 #endif
     }
     s_debug_held=0;
+    debug_cost_wait_end();
 }
 /* When set (--fault-hold), a fatal fault freezes the process here instead of
  * aborting, so the always-on rings stay queryable at the fault point (the whole

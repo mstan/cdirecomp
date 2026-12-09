@@ -92,6 +92,18 @@ void debug_server_poll(void);
 /* Capture one frame snapshot into the frame ring (call once per completed
  * field, before the field's mod hooks run). */
 void debug_ring_capture_frame(void);
+/* Review-only host-cost history. ENTRY is shared by compiled/interpreted CPU
+ * paths; matching an RTE at the saved exception SP closes a CIAP handler. */
+void debug_cost_start(void);
+void debug_cost_period(uint64_t period_ns);
+void debug_cost_device_begin(void);
+void debug_cost_device_end(void);
+void debug_cost_wait_begin(void);
+void debug_cost_wait_end(void);
+void debug_cost_present_begin(void);
+void debug_cost_present_end(void);
+void debug_cost_ciap_begin(uint32_t frame_sp);
+int cdic_debug_irq_matches(unsigned level, unsigned vector);
 /* Honour a TCP `stop_frame` request after the field's mod hooks have run. */
 void debug_frame_hold_check(void);
 
