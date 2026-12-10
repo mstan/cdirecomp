@@ -456,7 +456,13 @@ void runtime_pace_cycles(uint32_t cycles) {
     s_pace_deadline += (double)s_pace_pending_cycles /
                        (CDI_CPU_HZ * s_realtime_speed);
     s_pace_pending_cycles = 0;
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_wait_begin();
+#endif
     host_wait_until(s_pace_deadline);
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_wait_end();
+#endif
 }
 
 unsigned runtime_pacing_quiet_quanta(unsigned maximum) {
@@ -608,6 +614,10 @@ void recomp_take_irq(void) {
     if (!onchip && !vec) vec = (uint8_t)(24 + lvl);
     if (!onchip) s_irq_external_vector[lvl] = 0;
     build_exception_frame(vec);
+#if CDIRECOMP_DEVELOPMENT
+    if(!onchip && cdic_debug_irq_matches((unsigned)lvl,vec))
+        debug_cost_ciap_begin(g_cpu.A[7]);
+#endif
     /* Defer the 65-cycle autovector cost into the first ISR instruction. */
     runtime_defer_exception_cycles(65);
     s_pending_fallback_reason = FB_EXCEPTION;   /* the ISR runs in the interpreter next */

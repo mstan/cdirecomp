@@ -2,6 +2,7 @@
 #include <SDL.h>
 
 #include "cdi_frontend.h"
+#include "debug_server.h"
 #include "cdi_runtime.h"
 #include "cdi_input.h"
 #include "recomp_input.h"
@@ -255,7 +256,13 @@ static int present_frame(void) {
     if(cdi_render_profile_enabled())SDL_RenderFlush(s.renderer);
     cdi_render_profile_end(2);
     if(capture_path){capture_result=capture_backbuffer(capture_path);capture_path=NULL;}
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_present_begin();
+#endif
     SDL_RenderPresent(s.renderer);
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_present_end();
+#endif
     cdi_render_profile_finish();
     s.shown_generation = generation;
     s.redraw=0;

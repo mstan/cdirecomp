@@ -299,6 +299,7 @@ static void finish_frame(void) {
     g_frame_count++;
     cdi_input_schedule_advance(g_frame_count);
 #if CDIRECOMP_DEVELOPMENT
+    debug_cost_period((uint64_t)(total_raster_lines()*raster_line_period_ns()));
     debug_ring_capture_frame();
 #endif
     cdi_mod_frame();

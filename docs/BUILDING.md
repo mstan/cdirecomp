@@ -40,3 +40,30 @@ Each `CDI_*_BACKEND` selects `LLE` or `HLE` at build time: VIDEO, LOADER, DRAWIN
 `CDIRECOMP_DEVELOPMENT` (default `ON`) is the development profile for quick, review and tooling builds: the always-on diagnostic rings, the TCP debug server (`TCP.md`) and its holds are compiled in. Player/release builds configure `-DCDIRECOMP_DEVELOPMENT=OFF -DCDI_COSIM_BUILD=OFF`: no ring is recorded and no listener exists; the interrupt safepoint, the counted interpreter fallback, the exit execution report, mods and saves are unchanged. The build record (`<runtime>.build.json`, `"development"`) carries the value, and the release packagers refuse any build that is not `OFF`.
 
 Build artifacts and generated data are disposable. Native saves and settings are not: do not delete an old build directory without checking its contents.
+
+
+## Development field costs
+
+Development `frame_hashes` records retain host work/wait nanoseconds, the actual
+field period, and CIAP device/interrupt-handler time from guest reset. Player
+builds collect none of these fields. Work excludes the runtime pacer and debugger
+holds. `host_present_ns` records `SDL_RenderPresent` separately within work: the
+renderer does not request vsync, so that call is not guessed to be pacing wait.
+
+The device span surrounds the complete `cdic_increment_time` call, including
+early returns and existing audio/refill work. CIAP handler time opens only on an
+accepted external CIAP vector. It closes at the common compiled/interpreted RTE
+entry with the saved exception-frame SP; the return instruction itself is
+outside the span. Nested returns cannot close a parent handler. Open spans are
+split at field boundaries and waits excluded. The combined upper bound is
+`ciap_device_ns + ciap_isr_ns - ciap_overlap_ns`; device work nested in a handler
+is charged once. Entry/return/depth/error counters expose incomplete spans.
+These are host times, not guest cycles or proof of a performance improvement.
+
+
+`driver_requests` exposes the bounded development census at the original
+ciapdriv seven-entry request table: selector/path mode, cumulative calls and
+first/last register samples. Completed frame records contain bitsets into that
+stable128-row table, allowing any later chosen contiguous window to be queried
+without embedding a title or window into collection. Overflow is explicit.
+This is a reached-entry census, not an HLE implementation or a cost estimate.

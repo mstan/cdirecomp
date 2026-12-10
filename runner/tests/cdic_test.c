@@ -24,6 +24,8 @@ int g_hold_on_fault;
 } while (0)
 
 uint64_t debug_trace_sequence(void) { return 0; }
+void debug_cost_device_begin(void) {}
+void debug_cost_device_end(void) {}
 void debug_dump_fault_trail(const char *reason) { (void)reason; }
 void cdi_fault_hold(void) {}
 void cdi_irq_raise_vector(uint8_t level, uint8_t vector) {

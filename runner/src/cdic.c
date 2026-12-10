@@ -846,7 +846,7 @@ static void advance_streaming(uint64_t step) {
     }
 }
 
-void cdic_increment_time(double nanoseconds) {
+static void increment_time(double nanoseconds) {
     uint64_t step=(uint64_t)nanoseconds;
     ensure_initialized();
 #if CDI_STREAMING_HLE
@@ -873,6 +873,23 @@ void cdic_increment_time(double nanoseconds) {
     advance_streaming(step);
 }
 
+void cdic_increment_time(double nanoseconds) {
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_device_begin();
+#endif
+    increment_time(nanoseconds);
+#if CDIRECOMP_DEVELOPMENT
+    debug_cost_device_end();
+#endif
+}
+#if CDIRECOMP_DEVELOPMENT
+int cdic_debug_irq_matches(unsigned level,unsigned vector) {
+    unsigned own_level=interrupt_level(),own_vector=interrupt_vector();
+    if(!own_vector)own_vector=24u+own_level;
+    return level==own_level && vector==own_vector &&
+           (read_word(CIAP_IER)&read_word(CIAP_ISR))!=0;
+}
+#endif
 unsigned cdi_streaming_quiet_quanta(unsigned maximum,uint64_t quantum_ns) {
     if(!ciap.initialized)return 0;
     uint64_t limit=UINT64_MAX,pending=0;
