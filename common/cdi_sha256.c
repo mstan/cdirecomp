@@ -1,6 +1,6 @@
 #include "cdi_sha256.h"
-#include <string.h>
 #include <stdio.h>
+#include <string.h>
 
 static uint32_t ror(uint32_t x, unsigned n) { return (x >> n) | (x << (32-n)); }
 static uint32_t be32(const uint8_t *p) {
@@ -32,49 +32,62 @@ static void block(uint32_t h[8], const uint8_t p[64]) {
     }
     h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=z;
 }
-void cdi_sha256(const uint8_t *data, size_t size, uint8_t digest[32]) {
-    uint32_t h[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-                   0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    uint64_t bits=(uint64_t)size*8;
-    while (size>=64) { block(h,data);data+=64;size-=64; }
+void cdi_sha256_init(CdiSha256 *ctx) {
+    static const uint32_t initial[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                                      0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+    memcpy(ctx->h,initial,sizeof initial);
+    ctx->used=0;
+    ctx->total=0;
+}
+
+void cdi_sha256_update(CdiSha256 *ctx, const void *data, size_t size) {
+    const uint8_t *bytes=data;
+    ctx->total+=size;
+    if (ctx->used) {
+        size_t take=64-ctx->used;
+        if (take>size) take=size;
+        memcpy(ctx->buffer+ctx->used,bytes,take);
+        ctx->used+=take;bytes+=take;size-=take;
+        if (ctx->used<64) return;
+        block(ctx->h,ctx->buffer);
+        ctx->used=0;
+    }
+    while (size>=64) { block(ctx->h,bytes);bytes+=64;size-=64; }
+    if (size) memcpy(ctx->buffer,bytes,size);
+    ctx->used=size;
+}
+
+void cdi_sha256_final(CdiSha256 *ctx, uint8_t digest[32]) {
     uint8_t tail[128]={0};
-    if (size) memcpy(tail,data,size);
-    tail[size]=0x80;
-    size_t end=size<56 ? 64 : 128;
+    uint64_t bits=ctx->total*8;
+    memcpy(tail,ctx->buffer,ctx->used);
+    tail[ctx->used]=0x80;
+    size_t end=ctx->used<56 ? 64 : 128;
     for (unsigned i=0;i<8;i++) tail[end-1-i]=(uint8_t)(bits>>(i*8));
-    block(h,tail);
-    if (end==128) block(h,tail+64);
+    block(ctx->h,tail);
+    if (end==128) block(ctx->h,tail+64);
     for (unsigned i=0;i<8;i++) for (unsigned j=0;j<4;j++)
-        digest[i*4+j]=(uint8_t)(h[i]>>(24-j*8));
+        digest[i*4+j]=(uint8_t)(ctx->h[i]>>(24-j*8));
+}
+
+void cdi_sha256(const uint8_t *data, size_t size, uint8_t digest[32]) {
+    CdiSha256 ctx;
+    cdi_sha256_init(&ctx);
+    cdi_sha256_update(&ctx,data,size);
+    cdi_sha256_final(&ctx,digest);
 }
 
 int cdi_sha256_file(const char *path, uint8_t digest[32]) {
     FILE *file=fopen(path,"rb");
     if(!file)return 0;
-    uint32_t h[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-                   0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    uint8_t buffer[16384],tail[128]={0};
-    uint64_t total=0;
+    CdiSha256 ctx;
+    uint8_t buffer[16384];
     size_t size;
-    do {
-        size=fread(buffer,1,sizeof buffer,file);
-        total+=size;
-        size_t complete=size & ~(size_t)63;
-        for(size_t i=0;i<complete;i+=64)block(h,buffer+i);
-        if(size<sizeof buffer) {
-            size_t remaining=size-complete;
-            memcpy(tail,buffer+complete,remaining);
-            tail[remaining]=0x80;
-            size_t end=remaining<56 ? 64 : 128;
-            uint64_t bits=total*8;
-            for(unsigned i=0;i<8;i++)tail[end-1-i]=(uint8_t)(bits>>(i*8));
-            block(h,tail);
-            if(end==128)block(h,tail+64);
-        }
-    }while(size==sizeof buffer);
+    cdi_sha256_init(&ctx);
+    while((size=fread(buffer,1,sizeof buffer,file))!=0)cdi_sha256_update(&ctx,buffer,size);
     int ok=!ferror(file);
     fclose(file);
     if(!ok)return 0;
-    for(unsigned i=0;i<8;i++)for(unsigned j=0;j<4;j++)digest[i*4+j]=(uint8_t)(h[i]>>(24-j*8));
+    cdi_sha256_final(&ctx,digest);
     return 1;
 }

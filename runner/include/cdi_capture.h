@@ -1,7 +1,7 @@
 #pragma once
 /* Unattended presented-field and audio capture (--capture-out and friends).
- * Each completed video field is written as frame_NNNNNN.ppm at its native
- * size; the CDIC/XA PCM is written to a 37.8 kHz stereo WAV aligned to guest
+ * Each completed video field is written as frame_NNNNNN.png at its native
+ * size (recomp-presentation-core PNG encoder); the CDIC/XA PCM is written to a 37.8 kHz stereo WAV aligned to guest
  * field time (silence where nothing plays). The run is unpaced and never opens
  * the SDL frontend, audio device or physical input; --input-script drives it. */
 #include <stdint.h>

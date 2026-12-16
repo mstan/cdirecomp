@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(CdiRecomp C)
+project(CdiRecomp C CXX)
 
 set(CMAKE_C_STANDARD 11)
 
@@ -10,6 +10,7 @@ if(NOT EXISTS "${M68K_RECOMP_CORE_DIR}/cmake/M68kRecompCore.cmake")
     message(FATAL_ERROR "Initialize the shared frontend: git submodule update --init --recursive")
 endif()
 include("${M68K_RECOMP_CORE_DIR}/cmake/M68kRecompCore.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CdiImageCore.cmake")
 m68k_recomp_core_sources(M68K_RECOMP_CORE_SOURCES scc68070)
 m68k_recomp_core_include_dirs(M68K_RECOMP_CORE_INCLUDE_DIRS scc68070)
 
@@ -23,6 +24,8 @@ set(CDI_FRONTEND_SOURCES
 add_executable(CdiRecomp
     src/main_cdi.c
     ../common/disc_parser.c
+    ../common/cdi_os9.c
+    ../common/cdi_image_files.cpp
     src/module_emit.c
     src/module_entries.c
     src/module_seeds.c
@@ -30,6 +33,7 @@ add_executable(CdiRecomp
     ${CDI_FRONTEND_SOURCES}
 )
 target_include_directories(CdiRecomp PRIVATE src ../common ${M68K_RECOMP_CORE_INCLUDE_DIRS})
+target_link_libraries(CdiRecomp PRIVATE recomp-image-core::core)
 
 set_target_properties(CdiRecomp PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -44,7 +48,7 @@ endif()
 # drive function discovery + code generation over the ROM (based at $400000).
 add_executable(CdiRecompBios
     src/main_cdi_bios.c
-    ../common/disc_parser.c
+    ../common/cdi_os9.c
     ../common/cdi_sha256.c
     ${CDI_FRONTEND_SOURCES}
 )
@@ -120,10 +124,12 @@ if(BUILD_TESTING)
     target_include_directories(ModulePicStackTest PRIVATE ../runner/include)
     add_test(NAME native_pic_split_stack COMMAND ModulePicStackTest
         "${PIC_STACK_FIXTURE_DIR}/fixture.bin" --expect-stack)
-    add_executable(Os9ModuleTest tests/os9_module_test.c ../common/disc_parser.c)
+    add_executable(Os9ModuleTest tests/os9_module_test.c ../common/cdi_os9.c)
     target_include_directories(Os9ModuleTest PRIVATE ../common)
     add_test(NAME os9_module_validation COMMAND Os9ModuleTest)
-    add_executable(DiscFilesystemTest tests/disc_filesystem_test.c ../common/disc_parser.c)
+    add_executable(DiscFilesystemTest tests/disc_filesystem_test.c ../common/disc_parser.c ../common/cdi_os9.c
+        ../common/cdi_image_files.cpp ../common/cdi_sha256.c)
     target_include_directories(DiscFilesystemTest PRIVATE ../common)
+    target_link_libraries(DiscFilesystemTest PRIVATE recomp-image-core::core)
     add_test(NAME disc_filesystem COMMAND DiscFilesystemTest)
 endif()

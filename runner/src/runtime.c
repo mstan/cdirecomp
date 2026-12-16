@@ -14,6 +14,7 @@
 #include "cdi_memory_jobs.h"
 #include "cdi_service_jobs.h"
 #include "cdi_board_jobs.h"
+#include <retro_presentation/pacing.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -366,29 +367,38 @@ void runtime_request_vblank(void)       { /* TODO MC-CDI-007 */ }
 /* Player pacing (MC-CDI-007). A stopped SCC68070 is serviced in 25-cycle
  * quanta, and timer IRQs periodically wake the shell into active execution.
  * Pace the complete cycle stream rather than only STOP quanta; otherwise those
- * active bursts make the display/RTC run faster than wall time. The deadline
- * carries finite debt (PSX frame-pacer doctrine); only a sustained >200 ms host
- * stall is re-anchored. Fixed-sequence co-sim leaves pacing disabled. Windows
- * uses a waitable timer, avoiding Sleep(1)'s legacy 15.6-ms granularity. */
+ * active bursts make the display/RTC run faster than wall time. Deadlines come
+ * from recomp-presentation-core's catch-up pacer (the PSX host policy): it
+ * carries finite debt and re-anchors only after CDI_PACE_MAX_DEBT_CHUNKS of
+ * sustained host stall (~200 ms). Fixed-sequence co-sim leaves pacing
+ * disabled. OS waiting stays here: Windows uses a waitable timer, avoiding
+ * Sleep(1)'s legacy 15.6-ms granularity. */
 #define CDI_CPU_HZ 15104900.0
 #define CDI_PACE_CHUNK_CYCLES 151049u  /* almost exactly 10 ms */
+#define CDI_PACE_MAX_DEBT_CHUNKS 20u   /* ~200 ms of retained debt */
 
 static int      s_realtime_pacing;
 static double   s_realtime_speed = 1.0;
 static uint64_t s_pace_pending_cycles;
-static double   s_pace_deadline;
+static double   s_pace_fraction;       /* sub-tick remainder of the guest period */
+static RetroCatchupPacer s_pacer;
 
 #ifdef _WIN32
-static double host_seconds(void) {
+static uint64_t host_frequency(void) {
     static LARGE_INTEGER freq;
-    LARGE_INTEGER now;
     if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&now);
-    return (double)now.QuadPart / (double)freq.QuadPart;
+    return (uint64_t)freq.QuadPart;
 }
 
-static void host_wait_until(double deadline) {
+static uint64_t host_ticks(void) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (uint64_t)now.QuadPart;
+}
+
+static void host_wait_until(uint64_t deadline) {
     static HANDLE timer;
+    const double frequency = (double)host_frequency();
     if (!timer) {
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -398,8 +408,9 @@ static void host_wait_until(double deadline) {
         if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
     }
     for (;;) {
-        double remaining = deadline - host_seconds();
-        if (remaining <= 0.0) break;
+        uint64_t now = host_ticks();
+        if (now >= deadline) break;
+        double remaining = (double)(deadline - now) / frequency;
         if (remaining > 0.0015 && timer) {
             LARGE_INTEGER due;
             /* Leave ~0.5 ms for scheduler jitter/yielding; relative timers use
@@ -417,19 +428,22 @@ static void host_wait_until(double deadline) {
     }
 }
 #else
-static double host_seconds(void) {
+static uint64_t host_frequency(void) { return 1000000000ull; }
+
+static uint64_t host_ticks(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1.0e9;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static void host_wait_until(double deadline) {
+static void host_wait_until(uint64_t deadline) {
     for (;;) {
-        double remaining = deadline - host_seconds();
-        if (remaining <= 0.0) break;
+        uint64_t now = host_ticks();
+        if (now >= deadline) break;
+        uint64_t remaining = deadline - now;
         struct timespec ts;
-        ts.tv_sec = (time_t)remaining;
-        ts.tv_nsec = (long)((remaining - (double)ts.tv_sec) * 1.0e9);
+        ts.tv_sec = (time_t)(remaining / 1000000000ull);
+        ts.tv_nsec = (long)(remaining % 1000000000ull);
         nanosleep(&ts, NULL);
     }
 }
@@ -442,7 +456,8 @@ void runtime_set_realtime_pacing(int enabled) {
     if (s_realtime_speed < 1.0 || s_realtime_speed > 32.0)
         s_realtime_speed = 1.0;
     s_pace_pending_cycles = 0;
-    s_pace_deadline = 0.0;
+    s_pace_fraction = 0.0;
+    s_pacer.next_deadline = 0;
 }
 
 void runtime_pace_cycles(uint32_t cycles) {
@@ -450,16 +465,20 @@ void runtime_pace_cycles(uint32_t cycles) {
     s_pace_pending_cycles += cycles;
     if (s_pace_pending_cycles < CDI_PACE_CHUNK_CYCLES) return;
 
-    double now = host_seconds();
-    if (s_pace_deadline == 0.0 || now > s_pace_deadline + 0.200)
-        s_pace_deadline = now;
-    s_pace_deadline += (double)s_pace_pending_cycles /
-                       (CDI_CPU_HZ * s_realtime_speed);
+    /* Guest cycles -> host counter ticks, keeping the fractional tick so the
+     * cadence does not accumulate truncation error. */
+    double ticks = (double)s_pace_pending_cycles * (double)host_frequency() /
+                   (CDI_CPU_HZ * s_realtime_speed) + s_pace_fraction;
+    uint64_t period = (uint64_t)ticks;
+    s_pace_fraction = ticks - (double)period;
     s_pace_pending_cycles = 0;
+    uint64_t deadline = retro_catchup_frame_deadline(&s_pacer, host_ticks(), period,
+                                                     CDI_PACE_MAX_DEBT_CHUNKS);
+    if (!deadline) return;
 #if CDIRECOMP_DEVELOPMENT
     debug_cost_wait_begin();
 #endif
-    host_wait_until(s_pace_deadline);
+    host_wait_until(deadline);
 #if CDIRECOMP_DEVELOPMENT
     debug_cost_wait_end();
 #endif

@@ -16,7 +16,7 @@
  * rom_data[addr] / addr<rom_size check in the frontend then works unchanged.
  */
 #define _CRT_SECURE_NO_WARNINGS
-#include "disc_parser.h"
+#include "cdi_os9.h"
 #include "rom_parser.h"
 #include "function_finder.h"
 #include "code_generator.h"

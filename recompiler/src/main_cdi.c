@@ -83,9 +83,9 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "[CdiRecomp] Failed to open disc image\n");
         return 1;
     }
-    printf("[CdiRecomp] Image: %s\n", disc.bin_path);
-    printf("[CdiRecomp] Size : %llu bytes  (%u sectors @2352, track MODE%d)\n",
-           (unsigned long long)disc.bin_size, disc.sector_count, disc.track_mode);
+    printf("[CdiRecomp] Image: %s (recomp-image-core)\n", disc.path);
+    printf("[CdiRecomp] Size : %u raw sectors @2352, data track MODE%d\n",
+           disc.sector_count, disc.track_mode);
 
     cdi_read_volume_descriptor(&disc);
 

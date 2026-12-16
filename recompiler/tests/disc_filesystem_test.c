@@ -1,4 +1,5 @@
 #include "disc_parser.h"
+#include "cdi_sha256.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,13 +23,33 @@ static void put32(uint8_t *p, uint32_t value) {
     p[2] = (uint8_t)(value >> 8); p[3] = (uint8_t)value;
 }
 
-static void sector(CdiDisc *disc, unsigned lba, uint8_t submode, const uint8_t *payload) {
-    uint8_t raw[CDI_RAW_SECTOR_SIZE] = {0};
+/* The fixture image is assembled in memory, written as a bare raw BIN and
+ * mounted through recomp-image-core exactly like a real disc. */
+enum { FIXTURE_SECTORS = 40 };
+static uint8_t image[FIXTURE_SECTORS][CDI_RAW_SECTOR_SIZE];
+static const char *const fixture_path = "cdi-disc-filesystem-fixture.bin";
+
+static void sector(unsigned lba, uint8_t submode, const uint8_t *payload) {
+    uint8_t *raw = image[lba];
+    static const uint8_t sync[12] = {0, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                     0xff, 0xff, 0xff, 0xff, 0xff, 0};
+    memset(raw, 0, CDI_RAW_SECTOR_SIZE);
+    memcpy(raw, sync, sizeof sync);
     raw[15] = 2;
     raw[18] = raw[22] = submode;
     memcpy(raw + 24, payload, 2048);
-    CHECK(fseek(disc->bin, (long)lba * sizeof raw, SEEK_SET) == 0);
-    CHECK(fwrite(raw, 1, sizeof raw, disc->bin) == sizeof raw);
+}
+
+static CdiDisc mount(void) {
+    CdiDisc disc = {0};
+    FILE *file = fopen(fixture_path, "wb");
+    CHECK(file != NULL);
+    if (!file) return disc;
+    CHECK(fwrite(image, 1, sizeof image, file) == sizeof image);
+    CHECK(fclose(file) == 0);
+    CHECK(cdi_disc_open(fixture_path, &disc));
+    CHECK(disc.sector_count == FIXTURE_SECTORS && disc.track_mode == 2);
+    return disc;
 }
 
 static unsigned record(uint8_t *p, const char *name, unsigned name_len,
@@ -50,13 +71,8 @@ static unsigned record(uint8_t *p, const char *name, unsigned name_len,
 }
 
 static CdiDisc fixture(int cdi) {
-    CdiDisc disc = {0};
-    disc.bin = tmpfile();
-    CHECK(disc.bin != NULL);
-    disc.sector_count = 40;
-    disc.bin_size = (uint64_t)disc.sector_count * CDI_RAW_SECTOR_SIZE;
     uint8_t payload[2048] = {0};
-    for (unsigned i = 0; i < 40; i++) sector(&disc, i, 8, payload);
+    for (unsigned i = 0; i < FIXTURE_SECTORS; i++) sector(i, 8, payload);
     uint8_t descriptor[2048] = {0}, directory[2048] = {0};
     descriptor[0] = descriptor[6] = 1;
     memcpy(descriptor + 1, cdi ? "CD-I " : "CD001", 5);
@@ -65,7 +81,7 @@ static CdiDisc fixture(int cdi) {
         put32(descriptor + 148, 18);
         uint8_t table[2048] = {0};
         table[0] = 1; table[7] = 1; put32(table + 2, 20);
-        sector(&disc, 18, 8, table);
+        sector(18, 8, table);
     } else record(descriptor + 156, "\0", 1, 20, 2048, 1, 0);
     unsigned offset = record(directory, "\0", 1, 20, 2048, 1, cdi);
     offset += record(directory + offset, "\1", 1, 20, 2048, 1, cdi);
@@ -73,26 +89,26 @@ static CdiDisc fixture(int cdi) {
     offset += record(directory + offset, "short", 5, 24, 51, 0, cdi);
     offset += record(directory + offset, "audio", 5, 25, 2048, 0, cdi);
     (void)offset;
-    sector(&disc, 16, 8, descriptor);
-    sector(&disc, 20, 8, directory);
+    sector(16, 8, descriptor);
+    sector(20, 8, directory);
     memset(payload, 0, sizeof payload);
     memcpy(payload + 2000, module, 48);
-    sector(&disc, 22, 8, payload);
+    sector(22, 8, payload);
     memset(payload, 0, sizeof payload);
     memcpy(payload, module + 48, 4);
-    sector(&disc, 23, 8, payload);
+    sector(23, 8, payload);
     memset(payload, 0, sizeof payload);
     memcpy(payload, module, sizeof module);
-    sector(&disc, 24, 8, payload); /* declared file truncates footer */
-    sector(&disc, 25, 0x64, payload); /* valid header in Form-2 must be ignored */
-    sector(&disc, 26, 8, payload); /* valid header outside any file */
-    return disc;
+    sector(24, 8, payload); /* declared file truncates footer */
+    sector(25, 0x64, payload); /* valid header in Form-2 must be ignored */
+    sector(26, 8, payload); /* valid header outside any file */
+    return mount();
 }
 
 int main(void) {
     for (int cdi = 0; cdi <= 1; cdi++) {
         CdiDisc disc = fixture(cdi);
-        if (!disc.bin) return 1;
+        if (!disc.image) return 1;
         CdiFile files[3];
         Os9Module modules[2];
         CHECK(cdi_list_files(&disc, files, 3) == 3);
@@ -108,7 +124,9 @@ int main(void) {
         CHECK(!cdi_read_file_form1(&disc, &files[0], bytes, sizeof bytes));
         /* A Form-2 directory is invalid, never an empty successful listing. */
         memset(bytes, 0, sizeof bytes);
-        sector(&disc, 20, 0x64, bytes);
+        cdi_disc_close(&disc);
+        sector(20, 0x64, bytes);
+        disc = mount();
         CHECK(cdi_list_files(&disc, files, 3) == -1);
         cdi_disc_close(&disc);
     }
@@ -117,8 +135,44 @@ int main(void) {
     CHECK(cdi_read_sector_form1(&disc, 20, bytes));
     bytes[0] = 255; /* claims bytes beyond the special record's identifier */
     bytes[32] = 250;
-    sector(&disc, 20, 8, bytes);
+    cdi_disc_close(&disc);
+    sector(20, 8, bytes);
+    disc = mount();
     CHECK(cdi_list_files(&disc, NULL, 0) == -1);
     cdi_disc_close(&disc);
+    /* A CUE resolves its data file through the core's parser; the raw-stream
+     * digest equals the BIN file's own SHA-256 for both entry points. */
+    uint8_t file_digest[32], stream_digest[32];
+    cdi_sha256((const uint8_t *)image, sizeof image, file_digest);
+    disc = mount();
+    CHECK(!strcmp(disc.bin_path, fixture_path));
+    CHECK(cdi_disc_sha256(&disc, stream_digest) && !memcmp(stream_digest, file_digest, 32));
+    cdi_disc_close(&disc);
+    const char *cue_path = "cdi-disc-filesystem-fixture.cue";
+    FILE *cue = fopen(cue_path, "wb");
+    CHECK(cue != NULL);
+    if (cue) {
+        CHECK(fprintf(cue, "FILE \"%s\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n",
+                      fixture_path) > 0);
+        CHECK(fclose(cue) == 0);
+        CHECK(cdi_disc_open(cue_path, &disc));
+        size_t length = strlen(disc.bin_path), name = strlen(fixture_path);
+        CHECK(length >= name && !strcmp(disc.bin_path + length - name, fixture_path));
+        CHECK(disc.sector_count == FIXTURE_SECTORS && disc.track_mode == 2);
+        CHECK(cdi_disc_sha256(&disc, stream_digest) && !memcmp(stream_digest, file_digest, 32));
+        cdi_disc_close(&disc);
+        remove(cue_path);
+    }
+    /* Cooked 2048-byte images lack the Mode-2 subheaders CD-i depends on. */
+    FILE *cooked = fopen(fixture_path, "wb");
+    CHECK(cooked != NULL);
+    if (cooked) {
+        for (unsigned i = 0; i < FIXTURE_SECTORS; i++)
+            CHECK(fwrite(image[i] + 24, 1, 2048, cooked) == 2048);
+        CHECK(fclose(cooked) == 0);
+        CdiDisc rejected;
+        CHECK(!cdi_disc_open(fixture_path, &rejected) && !rejected.image);
+    }
+    remove(fixture_path);
     return failures ? 1 : 0;
 }

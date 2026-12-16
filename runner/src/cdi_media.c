@@ -1,25 +1,31 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "cdi_media.h"
 #include "disc_parser.h"
-#include "cdi_sha256.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+/* The mounted image is read through recomp-image-core (CUE/BIN, CHD, raw
+ * BIN). Mod addresses are bytes in the logical raw sector stream:
+ * lba * 2352 + offset, which for a single-file raw BIN is the file offset. */
 static CdiDisc s_disc;
 
+/* Guarded mod writes land in copied raw sectors held in memory; the image file
+ * itself is never written. */
 typedef struct MediaPage {uint32_t lba;uint8_t bytes[CDI_RAW_SECTOR_SIZE];struct MediaPage *next;} MediaPage;
 static MediaPage *pages;
 static void clear_pages(void) {while(pages){MediaPage *next=pages->next;free(pages);pages=next;}}
 static MediaPage *find_page(uint32_t lba) {for(MediaPage *p=pages;p;p=p->next)if(p->lba==lba)return p;return NULL;}
+static uint64_t raw_size(void) {return (uint64_t)s_disc.sector_count*CDI_RAW_SECTOR_SIZE;}
 static int raw_read(uint64_t address,void *data,size_t size) {
-    if(!s_disc.bin || address>s_disc.bin_size || size>s_disc.bin_size-address)return 0;
-    uint8_t *out=data;
+    if(!s_disc.image || address>raw_size() || size>raw_size()-address)return 0;
+    uint8_t *out=data,sector[CDI_RAW_SECTOR_SIZE];
     while(size){uint32_t lba=(uint32_t)(address/CDI_RAW_SECTOR_SIZE),offset=(uint32_t)(address%CDI_RAW_SECTOR_SIZE);size_t n=CDI_RAW_SECTOR_SIZE-offset;if(n>size)n=size;
         MediaPage *page=find_page(lba);
-        if(page)memcpy(out,page->bytes+offset,n);
-        else {if(fseek(s_disc.bin,(long)address,SEEK_SET)!=0 || fread(out,1,n,s_disc.bin)!=n)return 0;}
+        const uint8_t *source=page?page->bytes:sector;
+        if(!page && !cdi_read_sector_raw(&s_disc,lba,sector))return 0;
+        memcpy(out,source+offset,n);
         address+=n;out+=n;size-=n;
     }return 1;
 }
@@ -55,7 +61,7 @@ int cdi_media_mount(const char *path) {
         !cdi_read_sector_form1(&incoming, CDI_VOLUME_DESC_LBA, descriptor) ||
         (memcmp(descriptor + 1, "CD-I ", 5) != 0 &&
          memcmp(descriptor + 1, "CD001", 5) != 0)) {
-        fprintf(stderr, "[media] not a supported single-track Mode-2 CD-i image: %s\n", path);
+        fprintf(stderr, "[media] not a supported raw Mode-2 CD-i image: %s\n", path);
         cdi_disc_close(&incoming);
         return 0;
     }
@@ -124,7 +130,7 @@ void cdi_media_path(char *dst, uint32_t capacity) {
 int cdi_media_read_sector_form1(uint32_t lba, uint8_t dst[2048]) {
     int ok = 0;
     lock_media();
-    if (atomic_load_explicit(&s_present, memory_order_relaxed) && s_disc.bin) {
+    if (atomic_load_explicit(&s_present, memory_order_relaxed) && s_disc.image) {
         uint8_t raw[CDI_RAW_SECTOR_SIZE];
         ok=raw_read((uint64_t)lba*CDI_RAW_SECTOR_SIZE,raw,sizeof raw) &&
             raw[15]==2 && !memcmp(raw+16,raw+20,4) && !(raw[18]&0x20);
@@ -137,7 +143,7 @@ int cdi_media_read_sector_form1(uint32_t lba, uint8_t dst[2048]) {
 int cdi_media_read_sector_body(uint32_t lba, uint8_t dst[2340]) {
     int ok = 0;
     lock_media();
-    if (atomic_load_explicit(&s_present, memory_order_relaxed) && s_disc.bin)
+    if (atomic_load_explicit(&s_present, memory_order_relaxed) && s_disc.image)
         ok = raw_read((uint64_t)lba*CDI_RAW_SECTOR_SIZE+CDI_SECTOR_BODY_OFF,dst,2340);
     unlock_media();
     return ok;
@@ -146,17 +152,26 @@ int cdi_media_read_sector_body(uint32_t lba, uint8_t dst[2340]) {
 int cdi_media_mod_read(uint64_t address,void *bytes,size_t size) {
     lock_media();int ok=raw_read(address,bytes,size);unlock_media();return ok;
 }
+/* SHA-256 of the original raw sector stream (never the mod overlay). For a
+ * single-file raw BIN this equals the file's own SHA-256, so mod targets keep
+ * the identity they had before the core owned container reading. */
+static int hash_original(char out[65]) {
+    uint8_t hash[32];
+    if(!cdi_disc_sha256(&s_disc,hash))return 0;
+    for(unsigned i=0;i<32;i++)sprintf(out+2*i,"%02x",hash[i]);
+    return 1;
+}
 int cdi_media_original_sha256(char out[65]) {
     lock_media();int ok=0;
-    if(s_disc.bin) {
-        if(!original_sha[0]){uint8_t hash[32];if(cdi_sha256_file(s_disc.bin_path,hash))for(unsigned i=0;i<32;i++)sprintf(original_sha+2*i,"%02x",hash[i]);}
+    if(s_disc.image) {
+        if(!original_sha[0] && !hash_original(original_sha))original_sha[0]=0;
         if(original_sha[0]){memcpy(out,original_sha,sizeof original_sha);ok=1;}
     }
     unlock_media();return ok;
 }
 int cdi_media_mod_write(uint64_t address,const void *bytes,size_t size) {
     lock_media();
-    if(!s_disc.bin || address>s_disc.bin_size || size>s_disc.bin_size-address){unlock_media();return 0;}
+    if(!s_disc.image || address>raw_size() || size>raw_size()-address){unlock_media();return 0;}
     /* Allocate every destination before changing bytes; core rollback can
      * restore accepted pages without allocation after a later operation fails. */
     if(size)for(uint64_t lba=address/CDI_RAW_SECTOR_SIZE;lba<=(address+size-1)/CDI_RAW_SECTOR_SIZE;lba++)if(!find_page((uint32_t)lba)) {

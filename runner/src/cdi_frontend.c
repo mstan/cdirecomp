@@ -12,23 +12,40 @@
 #include "cdi_render_profile.h"
 #include "cdi_raster_jobs.h"
 #include "cdi_gpu.h"
+#include "cdi_presentation.h"
+
+#include <recomp_audio.h>
+#include <retro_presentation/png.h>
+#include <retro_presentation/sdl2.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifndef CDI_GPU_HLE
 #define CDI_GPU_HLE 0
 #endif
 
+/* Host delivery: presentation geometry, the upload texture and PNG capture come
+ * from recomp-presentation-core; audio clock bridging/resampling comes from
+ * recomp-audio-core. MCD212 rendering and ADPCM synthesis stay in the engine. */
+#define CDI_DISPLAY_WIDTH 768   /* 4:3 display box used when not fitting the window */
+#define CDI_DISPLAY_HEIGHT 576
+
 typedef struct {
     SDL_Window *window;
     SDL_Renderer *renderer;
-    SDL_Texture *texture;
+    RpSdl2 *presentation;   /* owns the streaming upload texture */
+    SDL_Texture *texture;   /* borrowed from presentation */
     SDL_Texture *native_target;
     SDL_Texture *gpu_presented;
     SDL_GameController *controller;
     SDL_JoystickID controller_id;
     SDL_AudioDeviceID audio_device;
+    recomp_audio *audio_bridge;
+    int audio_rate;
+    uint64_t audio_source_mark;   /* bridge pulled_frames at the last guest PCM */
+    uint64_t audio_silence_frames;
     uint32_t *pixels;
     uint16_t texture_width, texture_height;
     uint64_t shown_generation;
@@ -130,18 +147,39 @@ static uint32_t input_mask(void) {
     return mask;
 }
 
+/* Destination of the game image in drawable pixels. Fit to screen fills the
+ * whole drawable; otherwise the core's aspect fit keeps the 4:3 display box. */
+static CdiPresentationLayout output_layout(void) {
+    CdiPresentationLayout layout = {0, 0, 0, 0, 0};
+    int width, height;
+    if (!s.renderer || SDL_GetRendererOutputSize(s.renderer, &width, &height) != 0 ||
+        width <= 0 || height <= 0) return layout;
+    if (options.fit_to_screen) {
+        layout.width = width;
+        layout.height = height;
+        return layout;
+    }
+    return cdi_presentation_fit(width, height, CDI_DISPLAY_WIDTH, CDI_DISPLAY_HEIGHT);
+}
+
 static void mouse_motion(int x, int y, int dx, int dy) {
     if (!cdi_input_mouse_active()) return;
     Mcd212VideoCursorState cursor;
     mcd212_video_debug_cursor(&cursor);
     if (!s.capture_mouse && cursor.enabled && s.texture_width && s.texture_height) {
-        int width, height, pending_x, pending_y;
-        SDL_RenderGetLogicalSize(s.renderer, &width, &height);
-        /* SDL has already transformed events when a logical size is set. */
-        if (!width || !height) SDL_GetWindowSize(s.window, &width, &height);
-        if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height) return;
-        int target_x = (int)((int64_t)x * s.texture_width / width);
-        int target_y = (int)((int64_t)y * s.texture_height / height);
+        int window_width, window_height, drawable_width, drawable_height, pending_x, pending_y;
+        float logical_x, logical_y;
+        /* Window points -> drawable pixels (HiDPI) -> the presented frame. */
+        SDL_GetWindowSize(s.window, &window_width, &window_height);
+        if (window_width <= 0 || window_height <= 0 ||
+            SDL_GetRendererOutputSize(s.renderer, &drawable_width, &drawable_height) != 0) return;
+        CdiPresentationLayout layout = output_layout();
+        if (!cdi_presentation_point_to_logical(&layout, s.texture_width, s.texture_height,
+                (float)x * (float)drawable_width / (float)window_width,
+                (float)y * (float)drawable_height / (float)window_height,
+                &logical_x, &logical_y)) return;
+        int target_x = (int)logical_x;
+        int target_y = (int)logical_y;
         if (options.mouse_invert_x) target_x = s.texture_width - 1 - target_x;
         if (options.mouse_invert_y) target_y = s.texture_height - 1 - target_y;
         cdi_input_pending_relative(&pending_x, &pending_y);
@@ -157,18 +195,29 @@ static void mouse_motion(int x, int y, int dx, int dy) {
     }
 }
 
+static void release_texture(void) {
+    rp_sdl2_destroy(s.presentation);
+    s.presentation = NULL;
+    s.texture = NULL;
+}
+
 static int ensure_texture(uint16_t width, uint16_t height) {
     if (s.texture && width == s.texture_width && height == s.texture_height) return 1;
-    if (s.texture) SDL_DestroyTexture(s.texture);
     if (s.native_target){SDL_DestroyTexture(s.native_target);s.native_target=NULL;}
-    s.texture = SDL_CreateTexture(s.renderer, SDL_PIXELFORMAT_ARGB8888,
-                                  SDL_TEXTUREACCESS_STREAMING, width, height);
+    /* The presentation core owns the streaming upload texture (blend none,
+     * nearest/linear per the player option). */
+    if (!s.presentation)
+        s.presentation = rp_sdl2_create(s.renderer, SDL_PIXELFORMAT_ARGB8888,
+                                        width, height, options.linear_filter ? 1 : 0);
+    else if (!rp_sdl2_resize(s.presentation, width, height))
+        release_texture();
+    s.texture = rp_sdl2_texture(s.presentation);
     if (!s.texture) {
         fprintf(stderr, "[frontend] cannot create %ux%u texture: %s\n",
                 width, height, SDL_GetError());
+        release_texture();
         return 0;
     }
-    SDL_SetTextureBlendMode(s.texture, SDL_BLENDMODE_NONE);
     s.texture_width = width;
     s.texture_height = height;
     if(cdi_render_profile_init(s.renderer,s.texture)) {
@@ -227,7 +276,7 @@ static int present_frame(void) {
 #endif
     if (!presented && portable_dirty) {
         cdi_render_profile_begin(0);
-        if (SDL_UpdateTexture(s.texture, NULL, s.pixels, (int)width * 4) != 0) {
+        if (!rp_sdl2_upload(s.presentation, s.pixels, (int)width * 4)) {
             fprintf(stderr, "[frontend] texture update failed: %s\n", SDL_GetError());
             return 0;
         }
@@ -252,7 +301,10 @@ static int present_frame(void) {
     cdi_render_profile_begin(2);
     SDL_SetRenderDrawColor(s.renderer, 0, 0, 0, 255);
     SDL_RenderClear(s.renderer);
-    SDL_RenderCopy(s.renderer, presented, NULL, NULL);
+    CdiPresentationLayout layout = output_layout();
+    SDL_Rect destination = {layout.x, layout.y, layout.width, layout.height};
+    if (layout.width > 0 && layout.height > 0)
+        rp_sdl2_copy(s.presentation, presented, NULL, &destination, width, height, 0);
     if(cdi_render_profile_enabled())SDL_RenderFlush(s.renderer);
     cdi_render_profile_end(2);
     if(capture_path){capture_result=capture_backbuffer(capture_path);capture_path=NULL;}
@@ -269,22 +321,142 @@ static int present_frame(void) {
     return 1;
 }
 
-static void pump_audio(void) {
+/* CD-i audio is event driven: CIAP buffers and TACS-routed disc sectors arrive
+ * as whole decoded blocks (53-213 ms at 37.8 kHz), with true silence between
+ * sounds. The engine's decoded-PCM ring absorbs those blocks; the frontend
+ * meters it into the recomp-audio-core bridge so the bridge holds a steady
+ * cushion, while the bridge resamples to the device rate and servos clock
+ * drift. Gaps are silence, never a loop of the previous sound. */
+#define CDI_AUDIO_TARGET_MS 50.0    /* bridge cushion (the core default) */
+#define CDI_AUDIO_RING_MS 400.0     /* bridge capacity, incl. backlog release */
+#define CDI_AUDIO_LOW_MS 10.0       /* silence floor when the guest has nothing queued */
+#define CDI_AUDIO_IDLE_MS 250.0     /* > largest decoded block: the guest is silent */
+#define CDI_AUDIO_BACKLOG_MS 300.0  /* engine ring beyond this reaches the servo */
+
+static void SDLCALL audio_pull(void *user, Uint8 *stream, int bytes) {
+    (void)user;
+    recomp_audio_pull(s.audio_bridge, (int16_t *)stream,
+                      bytes / (int)(sizeof(int16_t) * CDI_AUDIO_OUTPUT_CHANNELS));
+}
+
+static void open_audio(void) {
+    SDL_AudioSpec desired, obtained;
+    rab_config config;
+    SDL_zero(desired);
+    desired.freq = CDI_AUDIO_OUTPUT_RATE;
+    desired.format = AUDIO_S16SYS;
+    desired.channels = CDI_AUDIO_OUTPUT_CHANNELS;
+    desired.samples = 1024;
+    desired.callback = audio_pull;
+    /* The device keeps its native rate; the shared bridge resamples to it. */
+    s.audio_device = SDL_OpenAudioDevice(NULL, 0, &desired, &obtained,
+                                         SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+    if (!s.audio_device) {
+        fprintf(stderr, "[frontend] audio output unavailable: %s\n", SDL_GetError());
+        return;
+    }
+    rab_config_defaults(&config);
+    config.delivery_profile = RECOMP_AUDIO_GENESIS;
+    config.channels = CDI_AUDIO_OUTPUT_CHANNELS;
+    config.source_rate = CDI_AUDIO_OUTPUT_RATE;
+    config.host_rate = obtained.freq;
+    config.target_ms = CDI_AUDIO_TARGET_MS;
+    config.ring_ms = CDI_AUDIO_RING_MS;
+    config.stretch_enable = 0;
+    s.audio_bridge = recomp_audio_create(&config);
+    if (!s.audio_bridge) {
+        fprintf(stderr, "[frontend] shared audio bridge refused the %d Hz output device\n",
+                obtained.freq);
+        SDL_CloseAudioDevice(s.audio_device);
+        s.audio_device = 0;
+        return;
+    }
+    s.audio_rate = obtained.freq;
+    s.audio_source_mark = 0;
+    s.audio_silence_frames = 0;
+    SDL_PauseAudioDevice(s.audio_device, 0);
+}
+
+static void close_audio(void) {
+    /* Stop the callback before releasing the bridge it reads. */
+    if (s.audio_device) SDL_CloseAudioDevice(s.audio_device);
+    recomp_audio_destroy(s.audio_bridge);
+    s.audio_device = 0;
+    s.audio_bridge = NULL;
+}
+
+static void push_silence(uint32_t frames) {
+    static const int16_t zero[512 * CDI_AUDIO_OUTPUT_CHANNELS];
+    s.audio_silence_frames += frames;
+    while (frames) {
+        int n = frames > 512u ? 512 : (int)frames;
+        recomp_audio_push(s.audio_bridge, zero, n);
+        frames -= (uint32_t)n;
+    }
+}
+
+static uint32_t ms_frames(double ms) {
+    return ms > 0.0 ? (uint32_t)(ms * CDI_AUDIO_OUTPUT_RATE / 1000.0) : 0u;
+}
+
+/* Move up to `wanted` decoded guest frames into the bridge. */
+static uint32_t push_guest(uint32_t wanted, int volume) {
     int16_t pcm[2048 * CDI_AUDIO_OUTPUT_CHANNELS];
-    uint32_t queued_frames;
-    uint32_t frames;
+    uint32_t moved = 0, frames;
+    while (moved < wanted &&
+           (frames = cdi_audio_read_frames(pcm, wanted - moved < 2048u ? wanted - moved : 2048u)) != 0) {
+        if(volume!=100)for(uint32_t i=0;i<frames*CDI_AUDIO_OUTPUT_CHANNELS;i++)
+            pcm[i]=(int16_t)((int32_t)pcm[i]*volume/100);
+        recomp_audio_push(s.audio_bridge, pcm, (int)frames);
+        moved += frames;
+    }
+    return moved;
+}
+
+static void pump_audio(void) {
+    CdiAudioState guest;
+    rab_stats stats;
     if (!s.audio_device) return;
-    queued_frames = SDL_GetQueuedAudioSize(s.audio_device) /
-                    (sizeof(int16_t) * CDI_AUDIO_OUTPUT_CHANNELS);
-    if (queued_frames >= CDI_AUDIO_OUTPUT_RATE / 4u) return;
-    frames = cdi_audio_read_frames(pcm, 2048);
     int volume=options.enable_audio ? options.volume : 0;
-    if(volume!=100)for(uint32_t i=0;i<frames*CDI_AUDIO_OUTPUT_CHANNELS;i++)
-        pcm[i]=(int16_t)((int32_t)pcm[i]*volume/100);
-    if (frames && SDL_QueueAudio(s.audio_device, pcm,
-                                frames * sizeof(int16_t) *
-                                CDI_AUDIO_OUTPUT_CHANNELS) != 0)
-        fprintf(stderr, "[frontend] audio queue failed: %s\n", SDL_GetError());
+    SDL_LockAudioDevice(s.audio_device);
+    uint32_t moved = push_guest(ms_frames(CDI_AUDIO_TARGET_MS - recomp_audio_fill_ms(s.audio_bridge)), volume);
+    /* A guest clock running ahead of the device grows the engine ring; hand
+     * the excess to the bridge so its servo can correct the drift. */
+    cdi_audio_debug_state(&guest);
+    uint32_t backlog_limit = ms_frames(CDI_AUDIO_BACKLOG_MS);
+    if (guest.queued_frames > backlog_limit)
+        moved += push_guest(guest.queued_frames - backlog_limit, volume);
+    recomp_audio_stats(s.audio_bridge, &stats);
+    if (moved || guest.queued_frames) {
+        s.audio_source_mark = stats.pulled_frames;
+    } else {
+        double fill = recomp_audio_fill_ms(s.audio_bridge);
+        double idle_ms = (double)(stats.pulled_frames - s.audio_source_mark) * 1000.0 /
+                         (double)s.audio_rate;
+        double floor_ms = idle_ms > CDI_AUDIO_IDLE_MS ? CDI_AUDIO_TARGET_MS : CDI_AUDIO_LOW_MS;
+        if (fill < floor_ms) push_silence(ms_frames(floor_ms - fill));
+    }
+    SDL_UnlockAudioDevice(s.audio_device);
+}
+
+int cdi_frontend_audio_delivery(CdiAudioDelivery *out) {
+    rab_stats stats;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!s.audio_device) return 0;
+    SDL_LockAudioDevice(s.audio_device);
+    recomp_audio_stats(s.audio_bridge, &stats);
+    out->fill_ms = recomp_audio_fill_ms(s.audio_bridge);
+    out->silence_frames = s.audio_silence_frames;
+    SDL_UnlockAudioDevice(s.audio_device);
+    out->open = 1;
+    out->device_hz = s.audio_rate;
+    out->correction = stats.last_correction;
+    out->pushed_frames = stats.pushed_frames;
+    out->pulled_frames = stats.pulled_frames;
+    out->underrun_events = stats.underrun_events;
+    out->overflow_drops = stats.overflow_drops;
+    return 1;
 }
 
 int cdi_frontend_init(int capture_mouse) {
@@ -300,18 +472,7 @@ int cdi_frontend_init(int capture_mouse) {
         return 0;
     }
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
-        SDL_AudioSpec desired;
-        SDL_zero(desired);
-        desired.freq = CDI_AUDIO_OUTPUT_RATE;
-        desired.format = AUDIO_S16SYS;
-        desired.channels = CDI_AUDIO_OUTPUT_CHANNELS;
-        desired.samples = 1024;
-        s.audio_device = SDL_OpenAudioDevice(NULL, 0, &desired, NULL, 0);
-        if (s.audio_device)
-            SDL_PauseAudioDevice(s.audio_device, 0);
-        else
-            fprintf(stderr, "[frontend] audio output unavailable: %s\n",
-                    SDL_GetError());
+        open_audio();
     } else {
         fprintf(stderr, "[frontend] audio subsystem unavailable: %s\n",
                 SDL_GetError());
@@ -333,8 +494,6 @@ int cdi_frontend_init(int capture_mouse) {
         cdi_frontend_shutdown();
         return 0;
     }
-    if(!options.fit_to_screen)SDL_RenderSetLogicalSize(s.renderer, 768, 576);
-    SDL_RenderSetIntegerScale(s.renderer, SDL_FALSE);
     s.pixels = (uint32_t *)malloc((size_t)MCD212_VIDEO_MAX_WIDTH *
                                   MCD212_VIDEO_MAX_HEIGHT * sizeof(uint32_t));
     if (!s.pixels) {
@@ -386,7 +545,7 @@ int cdi_frontend_pump(void) {
             if(event.type==SDL_RENDER_DEVICE_RESET || event.type==SDL_RENDER_TARGETS_RESET) {
                 if(event.type==SDL_RENDER_DEVICE_RESET)cdi_render_profile_context_lost();
                 cdi_gpu_reset(event.type==SDL_RENDER_DEVICE_RESET);s.gpu_presented=NULL;s.redraw=1;s.shown_content=0;
-                if(s.texture){SDL_DestroyTexture(s.texture);s.texture=NULL;}
+                release_texture();
             }
             if(event.type==SDL_WINDOWEVENT && (event.window.event==SDL_WINDOWEVENT_EXPOSED || event.window.event==SDL_WINDOWEVENT_SIZE_CHANGED || event.window.event==SDL_WINDOWEVENT_RESTORED))s.redraw=1;
             if (event.type == SDL_WINDOWEVENT &&
@@ -445,22 +604,25 @@ void cdi_frontend_shutdown(void) {
     apply_mouse_capture();
     cdi_input_mouse_configure(0);
     close_controller();
-    if (s.audio_device) SDL_CloseAudioDevice(s.audio_device);
+    close_audio();
     free(s.pixels);
-    if (s.texture) SDL_DestroyTexture(s.texture);
+    release_texture();
     if (s.renderer) SDL_DestroyRenderer(s.renderer);
     if (s.window) SDL_DestroyWindow(s.window);
     SDL_Quit();
     s = (Frontend){0};
 }
 
+/* The composed backbuffer, read before the swap and encoded by the
+ * presentation core's PNG writer. */
 static int capture_backbuffer(const char *path) {
     if(!s.renderer || !path || !*path)return 0;
-    int w,h;if(SDL_GetRendererOutputSize(s.renderer,&w,&h)!=0)return 0;
-    SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,w,h,32,SDL_PIXELFORMAT_ARGB8888);
-    if(!surface)return 0;
-    int ok=SDL_RenderReadPixels(s.renderer,NULL,SDL_PIXELFORMAT_ARGB8888,surface->pixels,surface->pitch)==0 && SDL_SaveBMP(surface,path)==0;
-    SDL_FreeSurface(surface);return ok;
+    int w,h;if(SDL_GetRendererOutputSize(s.renderer,&w,&h)!=0 || w<=0 || h<=0)return 0;
+    uint32_t *pixels=(uint32_t *)malloc((size_t)w*(size_t)h*sizeof *pixels);
+    if(!pixels)return 0;
+    int ok=SDL_RenderReadPixels(s.renderer,NULL,SDL_PIXELFORMAT_ARGB8888,pixels,w*(int)sizeof *pixels)==0 &&
+           rp_png_write_argb(path,pixels,w,h,w)==0;
+    free(pixels);return ok;
 }
 int cdi_frontend_capture(const char *path) {
     if(!s.renderer || !path || !*path)return 0;

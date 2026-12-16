@@ -49,7 +49,8 @@ status               -> {ok,insns,blocks,interp,frame,pc,halted,held,input,miss_
 pause                -> {ok,pause_requested,seq}  freeze CPU at next already-recorded trace entry
 resume               -> {ok,resume_requested}  resume a dedicated pause; fatal holds reject it
 runtime_quit         -> {ok,quit_requested}  request normal player shutdown
-capture path         -> {ok} JSON path argument; save the actual composed SDL backbuffer as BMP
+capture path         -> {ok} JSON path argument; save the actual composed SDL backbuffer as PNG (recomp-presentation-core encoder)
+audio_delivery       -> {ok,open,core,source_hz,device_hz,fill_ms,correction,pushed_frames,pulled_frames,underrun_events,overflow_drops,silence_frames} recomp-audio-core host delivery of the 37.8 kHz CD-i PCM
 video_state          -> {ok,csr1r,csr2r,csr1w,csr2w,dcr1,dcr2,ddr1,ddr2,vsr1,vsr2,dcp1,dcp2,cursor_x,cursor_y,cursor_enabled,cursor_pattern,...}
 video_frame          -> {ok,width,height,generation,argb_fnv1a}
 frame_hashes [from,count] -> {ok,total,records:[{frame,width,height,argb_fnv1a,mcd_count,mcd_fnv1a}...]} completed-frame ring
