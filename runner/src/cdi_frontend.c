@@ -378,6 +378,13 @@ static void open_audio(void) {
 }
 
 static void close_audio(void) {
+    CdiAudioDelivery d;
+    /* One bounded summary per session: host delivery evidence in every profile. */
+    if (cdi_frontend_audio_delivery(&d))
+        fprintf(stderr, "[audio] recomp-audio-core %d Hz: guest %llu frames, silence %llu, "
+                "device pulled %llu, underruns %llu, overflow drops %llu\n",
+                d.device_hz, d.pushed_frames - d.silence_frames, d.silence_frames,
+                d.pulled_frames, d.underrun_events, d.overflow_drops);
     /* Stop the callback before releasing the bridge it reads. */
     if (s.audio_device) SDL_CloseAudioDevice(s.audio_device);
     recomp_audio_destroy(s.audio_bridge);
