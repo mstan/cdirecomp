@@ -54,6 +54,7 @@ typedef struct {
     uint64_t next_event_ms;
     int fullscreen;
     int mouse_captured;
+    int host_cursor_hidden;   /* hidden because the CD-i pointer is on screen */
     int capture_mouse;
     float mouse_x_fraction, mouse_y_fraction;
     unsigned scale;
@@ -120,8 +121,32 @@ static int apply_mouse_capture(void) {
         SDL_SetRelativeMouseMode(SDL_FALSE);
         SDL_ShowCursor(SDL_ENABLE);
     }
+    s.host_cursor_hidden = 0;
     s.mouse_captured = wanted;
     return 1;
+}
+
+/* While the absolute-mouse CD-i pointer is drawn, the host cursor would be a
+ * second pointer over the same picture: hide it. It returns as soon as the
+ * guest disables its cursor, the mouse stops driving the CD-i (focus loss or
+ * mouse input off) or the frontend shuts down. Relative capture owns the
+ * cursor itself (apply_mouse_capture), so this path leaves it alone. */
+static void sync_host_cursor(void) {
+    Mcd212VideoCursorState cursor;
+    int hide = 0;
+    if (s.mouse_captured) { s.host_cursor_hidden = 0; return; }
+    if (s.window && cdi_input_mouse_active()) {
+        mcd212_video_debug_cursor(&cursor);
+        hide = cursor.enabled != 0;
+    }
+    if (hide == s.host_cursor_hidden) return;
+    SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
+    s.host_cursor_hidden = hide;
+}
+
+static void restore_host_cursor(void) {
+    if (s.host_cursor_hidden && !s.mouse_captured) SDL_ShowCursor(SDL_ENABLE);
+    s.host_cursor_hidden = 0;
 }
 
 static uint32_t input_mask(void) {
@@ -596,6 +621,7 @@ int cdi_frontend_pump(void) {
             }
         }
         cdi_input_set_frontend(input_mask());
+        sync_host_cursor();
     }
     pump_audio();
     return present_frame();
@@ -607,6 +633,7 @@ void cdi_frontend_shutdown(void) {
     cdi_render_profile_shutdown();
     if(s.native_target)SDL_DestroyTexture(s.native_target);
     cdi_input_set_frontend(0);
+    restore_host_cursor();
     cdi_input_mouse_focus(0);
     apply_mouse_capture();
     cdi_input_mouse_configure(0);
