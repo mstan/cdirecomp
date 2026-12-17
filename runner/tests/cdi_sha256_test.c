@@ -21,15 +21,35 @@ int main(void) {
     memset(million,'a',1000000);
     failures+=check(million,1000000,
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
-    const char *path="sha256-test-input.tmp";
-    const size_t sizes[]={0,3,55,56,63,64,16383,16384,16385,1000000};
+    /* Streaming digests must not depend on chunk boundaries. */
+    const size_t sizes[]={0,3,55,56,63,64,65,127,128,2352,16383,16384,16385,1000000};
+    const size_t chunks[]={1,7,63,64,65,2352,16384};
     for(unsigned i=0;i<sizeof sizes/sizeof sizes[0];i++) {
+        uint8_t expected[32];
+        cdi_sha256(million,sizes[i],expected);
+        for(unsigned c=0;c<sizeof chunks/sizeof chunks[0];c++) {
+            CdiSha256 ctx;uint8_t actual[32];
+            cdi_sha256_init(&ctx);
+            for(size_t offset=0;offset<sizes[i];offset+=chunks[c]) {
+                size_t n=sizes[i]-offset<chunks[c] ? sizes[i]-offset : chunks[c];
+                cdi_sha256_update(&ctx,million+offset,n);
+            }
+            cdi_sha256_final(&ctx,actual);
+            if(memcmp(expected,actual,32)) {
+                fprintf(stderr,"streaming SHA256 length %zu chunk %zu differs\n",sizes[i],chunks[c]);
+                failures++;
+            }
+        }
+    }
+    const char *path="sha256-test-input.tmp";
+    const size_t file_sizes[]={0,3,55,56,63,64,16383,16384,16385,1000000};
+    for(unsigned i=0;i<sizeof file_sizes/sizeof file_sizes[0];i++) {
         FILE *file=fopen(path,"wb");
         if(!file){free(million);return 1;}
-        if(fwrite(million,1,sizes[i],file)!=sizes[i])failures++;
+        if(fwrite(million,1,file_sizes[i],file)!=file_sizes[i])failures++;
         fclose(file);
         uint8_t expected[32],actual[32];
-        cdi_sha256(million,sizes[i],expected);
+        cdi_sha256(million,file_sizes[i],expected);
         if(!cdi_sha256_file(path,actual) || memcmp(expected,actual,32))failures++;
     }
     remove(path);

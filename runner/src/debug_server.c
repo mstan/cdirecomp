@@ -863,6 +863,19 @@ static void resp_audio_state(char *out, int outlen) {
         (unsigned long long)state.pcm_fnv1a);
 }
 
+static void resp_audio_delivery(char *out, int outlen) {
+    CdiAudioDelivery d;
+    int open = cdi_frontend_audio_delivery(&d);
+    snprintf(out, outlen,
+        "{\"ok\":true,\"open\":%s,\"core\":\"recomp-audio-core\",\"source_hz\":%u,"
+        "\"device_hz\":%d,\"fill_ms\":%.3f,\"correction\":%.6f,"
+        "\"pushed_frames\":%llu,\"pulled_frames\":%llu,\"underrun_events\":%llu,"
+        "\"overflow_drops\":%llu,\"silence_frames\":%llu}",
+        open ? "true" : "false", CDI_AUDIO_OUTPUT_RATE, d.device_hz, d.fill_ms, d.correction,
+        d.pushed_frames, d.pulled_frames, d.underrun_events, d.overflow_drops,
+        d.silence_frames);
+}
+
 /* Completed-frame history is the video-domain equivalent of the instruction
  * trace ring.  It lets a native/oracle framebuffer mismatch be localized to
  * its first field without repeatedly arming and rerunning either observer. */
@@ -1564,6 +1577,7 @@ static int handle_line(const char *line, char *out, int outlen) {
     else if (!strcmp(cmd, "module_targets")) resp_module_targets(line, out, outlen);
     else if (!strcmp(cmd, "video_frame"))    resp_video_frame(out, outlen);
     else if (!strcmp(cmd, "audio_state"))    resp_audio_state(out, outlen);
+    else if (!strcmp(cmd, "audio_delivery")) resp_audio_delivery(out, outlen);
     else if (!strcmp(cmd, "render_state")) cdi_render_profile_state(out,outlen);
     else if (!strcmp(cmd, "frame_hashes"))   resp_frame_hashes(line, out, outlen);
     else if (!strcmp(cmd, "driver_requests")) resp_driver_requests(line,out,outlen);

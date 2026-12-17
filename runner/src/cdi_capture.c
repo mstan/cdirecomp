@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <retro_presentation/png.h>
 #ifdef _WIN32
 #include <direct.h>
 #define CDI_MKDIR(p) _mkdir(p)
@@ -126,25 +127,12 @@ static void on_field(uint64_t frame, const uint32_t *argb, int w, int h)
     audio_field(record);
     if (record && s_out[0]) {
         char path[1100];
-        FILE *f;
-        snprintf(path, sizeof path, "%s/frame_%06llu.ppm", s_out, (unsigned long long)frame);
-        f = fopen(path, "wb");
-        if (!f) { fprintf(stderr, "cdi capture: cannot write %s\n", path); exit(2); }
-        if (fprintf(f, "P6\n%d %d\n255\n", w, h) < 0) output_error("frame header write");
-        {
-            uint8_t *row = (uint8_t *)malloc((size_t)w * 3u);
-            int x, y;
-            if (!row) output_error("frame allocation");
-            for (y = 0; y < h; y++) {
-                for (x = 0; x < w; x++) {
-                    uint32_t p = argb[(size_t)y * (size_t)w + (size_t)x];
-                    row[x * 3] = (uint8_t)(p >> 16); row[x * 3 + 1] = (uint8_t)(p >> 8); row[x * 3 + 2] = (uint8_t)p;
-                }
-                write_bytes(f, row, (size_t)w * 3u);
-            }
-            free(row);
+        snprintf(path, sizeof path, "%s/frame_%06llu.png", s_out, (unsigned long long)frame);
+        /* Native field size, RGB, encoded by recomp-presentation-core. */
+        if (rp_png_write_argb(path, argb, w, h, w) != 0) {
+            fprintf(stderr, "cdi capture: cannot write %s\n", path);
+            exit(2);
         }
-        if (fclose(f) != 0) output_error("frame close");
         s_written++;
     }
     if (frame >= s_to) { cdi_capture_finish(); exit(0); }

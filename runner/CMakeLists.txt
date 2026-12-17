@@ -4,6 +4,24 @@ foreach(CORE mod diagnostics persistence input)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../external/shared-cores/recomp-${CORE}-core"
         "${CMAKE_CURRENT_BINARY_DIR}/shared-${CORE}")
 endforeach()
+# Host delivery cores: disc-image container reading, presentation geometry /
+# pacing / capture / PNG, and host audio clock bridging. MCD212 rendering,
+# CIAP ADPCM synthesis and CD-i filesystem parsing stay in this engine. Added
+# before link_libraries() so the cores do not inherit the engine's links.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CdiImageCore.cmake")
+set(_cdi_host_saved_testing "${BUILD_TESTING}")
+set(BUILD_TESTING OFF)
+set(RECOMP_AUDIO_BUILD_TESTS OFF CACHE BOOL "Build recomp-audio-core donor fixtures" FORCE)
+if(NOT TARGET retro_presentation)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../external/shared-cores/recomp-presentation-core"
+        "${CMAKE_CURRENT_BINARY_DIR}/shared-presentation" EXCLUDE_FROM_ALL)
+endif()
+if(NOT TARGET recomp_audio_core)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../external/shared-cores/recomp-audio-core"
+        "${CMAKE_CURRENT_BINARY_DIR}/shared-audio" EXCLUDE_FROM_ALL)
+endif()
+set(BUILD_TESTING "${_cdi_host_saved_testing}")
+set(CDI_PRESENTATION_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../external/shared-cores/recomp-presentation-core")
 link_libraries(recomp_mod_core recomp_diagnostics_core recomp_persistence_core recomp_input_core)
 
 
@@ -185,6 +203,8 @@ target_sources(${CDI_RUNTIME_TARGET} PRIVATE
     src/mcd212.c
     src/mcd212_video.c
     src/cdi_frontend.c
+    src/cdi_presentation.cpp
+    "${CDI_PRESENTATION_CORE_DIR}/src/sdl2.c"
     src/cdi_render_profile.c
     src/cdi_raster_jobs.c
     src/cdi_gpu.c
@@ -207,6 +227,8 @@ target_sources(${CDI_RUNTIME_TARGET} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../external/m68k-recomp-core/common/m68k_decoder.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../common/m68k_image.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../common/disc_parser.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common/cdi_os9.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../common/cdi_image_files.cpp"
     ${BIOS_GEN_SRCS}
     ${GAME_GEN_SRCS}
 )
@@ -283,7 +305,8 @@ if(EXISTS "${CDI_GAME_GENERATED_DIR}/module_manifest.c")
 endif()
 
 target_link_libraries(${CDI_RUNTIME_TARGET} PRIVATE SDL2::SDL2
-    recomp_mod_core recomp_diagnostics_core recomp_persistence_core recomp_input_core)
+    recomp_mod_core recomp_diagnostics_core recomp_persistence_core recomp_input_core
+    recomp-image-core::core retro-runtime::presentation recomp-audio::core)
 
 set_target_properties(${CDI_RUNTIME_TARGET} PROPERTIES
     CDI_ENGINE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -326,8 +349,9 @@ if(BUILD_TESTING)
     add_test(NAME cdi_no_disc_diagnostics COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/test_no_disc_diagnostics.py" "$<TARGET_FILE:CdiNoDiscDiagnosticsTest>")
     add_executable(CdiMediaModTest tests/cdi_media_mod_test.c src/cdi_media.c
-        ../common/disc_parser.c ../common/cdi_sha256.c)
+        ../common/disc_parser.c ../common/cdi_os9.c ../common/cdi_image_files.cpp ../common/cdi_sha256.c)
     target_include_directories(CdiMediaModTest PRIVATE include ../common)
+    target_link_libraries(CdiMediaModTest PRIVATE recomp-image-core::core)
     add_test(NAME cdi_media_overlay COMMAND CdiMediaModTest)
     add_executable(CdiLoaderMathTest tests/cdi_loader_math_test.c)
     target_include_directories(CdiLoaderMathTest PRIVATE include)
@@ -432,7 +456,8 @@ if(BUILD_TESTING)
         add_library(CdiProfile_${PROFILE} OBJECT ${CDI_PROFILE_SOURCES})
         target_include_directories(CdiProfile_${PROFILE} BEFORE PRIVATE "${CDIRECOMP_CONFIG_ROOT}/${PROFILE}")
         target_include_directories(CdiProfile_${PROFILE} PRIVATE include ../common
-            "${CMAKE_CURRENT_SOURCE_DIR}/../external/m68k-recomp-core/common")
+            "${CMAKE_CURRENT_SOURCE_DIR}/../external/m68k-recomp-core/common"
+            "${CDI_PRESENTATION_CORE_DIR}/include")
         target_link_libraries(CdiProfile_${PROFILE} PRIVATE SDL2::SDL2)
         set_property(TARGET CdiProfile_${PROFILE} PROPERTY CDI_NATIVE_SCANOUT ${CDI_VIDEO_HLE})
     endforeach()

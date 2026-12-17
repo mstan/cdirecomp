@@ -29,7 +29,13 @@ This builds `CdiRuntime` (`.exe` on Windows). `CDI_GAME_GENERATED_DIR` optionall
 build/recompiler/CdiRecomp /path/to/game.cue --emit --out /path/to/game-project/generated/modules
 ```
 
+The disc argument can be any raw Mode-2 image that the pinned recomp-image-core mounts: a `.cue` with one or more BINARY files, a `.chd`, or a bare raw `.bin`. Cooked 2048-byte images are rejected because CD-i needs every sector's Mode-2 subheader. The engine interprets only the CD-i filesystem and OS-9 modules on top of the core's sector reads.
+
 Export-layout options and observed module seeds are game facts. The named-offset32 Subr convention must be selected explicitly by a title that uses it. Do not assume it applies to every OS-9 module.
+
+## Shared host cores
+
+`external/shared-cores/` pins RetroPortingToolKit's recomp-image-core (disc-image containers and raw sectors), recomp-presentation-core (output layout, catch-up pacing deadlines, SDL2 upload/copy and PNG capture) and recomp-audio-core (resampling, ring and clock bridge to the host device). MCD212 rendering, CIAP/XA ADPCM synthesis and CD-i filesystem parsing remain engine code. In-memory disc mod pages stay in `runner/src/cdi_media.c`; the image file is never written.
 
 ## Reference and native implementations
 

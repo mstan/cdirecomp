@@ -1,9 +1,13 @@
 /*
- * disc_parser.c — CD-i disc image + OS-9/68000 module inventory.
- * See disc_parser.h for the model and current limitations.
+ * disc_parser.c — CD-i Green Book filesystem adapter.
+ *
+ * Image containers (CUE/BIN, CHD, bare raw BIN) are read by the pinned
+ * recomp-image-core; this file only interprets CD-i sector bodies, the CD-i /
+ * ISO-9660 directory tree and the OS-9 modules inside its files.
  */
 #define _CRT_SECURE_NO_WARNINGS
 #include "disc_parser.h"
+#include "cdi_sha256.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,75 +19,64 @@ static uint16_t be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
-/* ---- .cue parsing (minimal) ---------------------------------------------
- * Pull the referenced binary file name and the first track's MODE from a
- * trivial single-FILE cue. Anything we can't parse falls back to treating the
- * passed path as a raw .bin. */
-static bool cue_resolve_bin(const char *cue_path, char *bin_out, size_t bin_cap,
-                            int *mode_out) {
-    FILE *f = fopen(cue_path, "rb");
-    if (!f) return false;
-    char line[1024];
-    bool got_file = false;
-    *mode_out = 2; /* CD-i default */
-    /* Directory of the cue, so a relative FILE resolves correctly. */
-    char dir[1024];
-    snprintf(dir, sizeof(dir), "%s", cue_path);
-    char *slash = dir, *p = dir;
-    for (; *p; p++) if (*p == '/' || *p == '\\') slash = p + 1;
-    *slash = '\0';
-    while (fgets(line, sizeof(line), f)) {
-        char *fq = strstr(line, "FILE");
-        if (fq) {
-            char *q1 = strchr(line, '"');
-            if (q1) {
-                char *q2 = strchr(q1 + 1, '"');
-                if (q2) {
-                    *q2 = '\0';
-                    snprintf(bin_out, bin_cap, "%s%s", dir, q1 + 1);
-                    got_file = true;
-                }
-            }
-        }
-        char *mq = strstr(line, "MODE");
-        if (mq && mq[4]) *mode_out = (mq[4] == '1') ? 1 : 2;
-    }
-    fclose(f);
-    return got_file;
-}
-
 bool cdi_disc_open(const char *path, CdiDisc *out) {
+    uint8_t raw[CDI_RAW_SECTOR_SIZE];
     memset(out, 0, sizeof(*out));
-    out->track_mode = 2;
-
-    const char *dot = strrchr(path, '.');
-    bool is_cue = dot && (strcmp(dot, ".cue") == 0 || strcmp(dot, ".CUE") == 0);
-
-    if (is_cue) {
-        if (!cue_resolve_bin(path, out->bin_path, sizeof(out->bin_path), &out->track_mode)) {
-            fprintf(stderr, "[disc] cue had no FILE entry: %s\n", path);
-            return false;
-        }
-    } else {
-        snprintf(out->bin_path, sizeof(out->bin_path), "%s", path);
-    }
-
-    out->bin = fopen(out->bin_path, "rb");
-    if (!out->bin) {
-        fprintf(stderr, "[disc] cannot open bin: %s\n", out->bin_path);
+    if (!path || !*path) return false;
+    snprintf(out->path, sizeof(out->path), "%s", path);
+    if (!cdi_image_data_file(path, out->bin_path, sizeof out->bin_path)) {
+        fprintf(stderr, "[disc] cannot resolve the data file of %s\n", path);
         return false;
     }
-    if (fseek(out->bin, 0, SEEK_END) != 0) { fclose(out->bin); out->bin = NULL; return false; }
-    long sz = ftell(out->bin);              /* CD images are < 2GB; long is fine */
-    if (sz < 0) { fclose(out->bin); out->bin = NULL; return false; }
-    out->bin_size = (uint64_t)sz;
-    out->sector_count = (uint32_t)(out->bin_size / CDI_RAW_SECTOR_SIZE);
-    rewind(out->bin);
+    out->image = recomp_image_open(path);
+    if (!out->image) {
+        fprintf(stderr, "[disc] recomp-image-core cannot open %s\n", path);
+        return false;
+    }
+    out->sector_count = recomp_image_sector_count(out->image);
+    /* CD-i needs the Mode-2 header and subheader of every sector; a cooked
+     * 2048-byte image does not carry them. The data track's own header
+     * supplies the mode (2 for Green Book discs). */
+    uint32_t probe = out->sector_count > CDI_VOLUME_DESC_LBA ? CDI_VOLUME_DESC_LBA : 0u;
+    if (!out->sector_count ||
+        !recomp_image_read(out->image, probe, RECOMP_IMAGE_RAW_2352, raw, sizeof raw)) {
+        fprintf(stderr, "[disc] %s has no raw 2352-byte sectors; CD-i needs a raw Mode-2 image\n", path);
+        cdi_disc_close(out);
+        return false;
+    }
+    out->track_mode = raw[15];
     return true;
 }
 
 void cdi_disc_close(CdiDisc *d) {
-    if (d && d->bin) { fclose(d->bin); d->bin = NULL; }
+    if (d && d->image) { recomp_image_close(d->image); d->image = NULL; }
+}
+
+bool cdi_read_sector_raw(CdiDisc *d, uint32_t lba, uint8_t buf[CDI_RAW_SECTOR_SIZE]) {
+    return d && d->image && lba < d->sector_count &&
+           recomp_image_read(d->image, lba, RECOMP_IMAGE_RAW_2352, buf,
+                             CDI_RAW_SECTOR_SIZE);
+}
+
+bool cdi_disc_sha256(CdiDisc *d, uint8_t digest[32]) {
+    uint8_t raw[CDI_RAW_SECTOR_SIZE];
+    CdiSha256 ctx;
+    if (!d || !d->image || !digest) return false;
+    cdi_sha256_init(&ctx);
+    for (uint32_t lba = 0; lba < d->sector_count; lba++) {
+        if (!cdi_read_sector_raw(d, lba, raw)) return false;
+        cdi_sha256_update(&ctx, raw, sizeof raw);
+    }
+    cdi_sha256_final(&ctx, digest);
+    return true;
+}
+
+bool cdi_read_sector_body(CdiDisc *d, uint32_t lba,
+                          uint8_t buf[CDI_MODE2_SECTOR_BODY]) {
+    uint8_t raw[CDI_RAW_SECTOR_SIZE];
+    if (!cdi_read_sector_raw(d, lba, raw)) return false;
+    memcpy(buf, raw + CDI_SECTOR_BODY_OFF, CDI_MODE2_SECTOR_BODY);
+    return true;
 }
 
 bool cdi_read_sector_form1(CdiDisc *d, uint32_t lba, uint8_t buf[CDI_MODE2_FORM1_DATA]) {
@@ -102,7 +95,7 @@ bool cdi_read_sector_form1(CdiDisc *d, uint32_t lba, uint8_t buf[CDI_MODE2_FORM1
 static bool valid_extent(CdiDisc *d, uint32_t lba, uint32_t size) {
     uint64_t sectors = ((uint64_t)size + CDI_MODE2_FORM1_DATA - 1u) /
                        CDI_MODE2_FORM1_DATA;
-    return d && d->bin && lba < d->sector_count &&
+    return d && d->image && lba < d->sector_count &&
            sectors <= (uint64_t)d->sector_count - lba;
 }
 
@@ -250,15 +243,6 @@ int cdi_list_files(CdiDisc *d, CdiFile *out, int max_out) {
     return walk_directory(&walk, root_lba, root_size, "", 0) ? walk.count : -1;
 }
 
-bool cdi_read_sector_body(CdiDisc *d, uint32_t lba,
-                          uint8_t buf[CDI_MODE2_SECTOR_BODY]) {
-    if (!d || !d->bin || lba >= d->sector_count) return false;
-    long off = (long)lba * CDI_RAW_SECTOR_SIZE + CDI_SECTOR_BODY_OFF;
-    if (fseek(d->bin, off, SEEK_SET) != 0) return false;
-    return fread(buf, 1, CDI_MODE2_SECTOR_BODY, d->bin) ==
-           CDI_MODE2_SECTOR_BODY;
-}
-
 bool cdi_read_volume_descriptor(CdiDisc *d) {
     uint8_t s[CDI_MODE2_FORM1_DATA];
     if (!cdi_read_sector_form1(d, CDI_VOLUME_DESC_LBA, s)) {
@@ -269,70 +253,6 @@ bool cdi_read_volume_descriptor(CdiDisc *d) {
     memcpy(id, &s[1], 5);
     printf("[disc] Volume descriptor @LBA16: type=0x%02X std_id=\"%s\"\n", s[0], id);
     return true;
-}
-
-uint32_t os9_module_crc24(const uint8_t *data, uint32_t len) {
-    /* Standard OS-9 CRC: poly 0x800063, seeded 0xFFFFFF, MSB-first. */
-    uint32_t crc = 0x00FFFFFFu;
-    for (uint32_t i = 0; i < len; i++) {
-        crc ^= (uint32_t)data[i] << 16;
-        for (int b = 0; b < 8; b++) {
-            crc <<= 1;
-            if (crc & 0x01000000u) crc ^= 0x800063u;
-        }
-        crc &= 0x00FFFFFFu;
-    }
-    return crc;
-}
-
-/* OS-9/68000 module header check word (M$Parity, offset 0x2E): the XOR of all
- * header words [0x00..0x2E] must equal 0xFFFF on a valid header. */
-static bool os9_header_parity_ok(const uint8_t *m, uint32_t avail) {
-    if (avail < OS9_MODULE_HDR_SIZE) return false;
-    uint16_t x = 0;
-    for (uint32_t o = 0; o <= 0x2E; o += 2) x ^= be16(m + o);
-    return x == 0xFFFFu;
-}
-
-int os9_scan_buffer(const uint8_t *buf, uint64_t len, Os9Module *out, int max_out) {
-    int found = 0;
-    for (uint64_t o = 0; o + OS9_MODULE_HDR_SIZE <= len; o += 2) {
-        if (!(buf[o] == 0x4A && buf[o + 1] == 0xFC)) continue;
-        uint32_t avail = (uint32_t)((len - o > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (len - o));
-        if (!os9_header_parity_ok(buf + o, avail)) continue;  /* reject 0x4AFC false hits */
-        uint32_t module_size = be32(buf + o + 0x04);
-        if (module_size < OS9_MODULE_HDR_SIZE + 3u || module_size > avail)
-            continue;
-
-        if (found < max_out) {
-            Os9Module *mod = &out[found];
-            memset(mod, 0, sizeof(*mod));
-            mod->logical_offset    = o;
-            mod->lba               = 0;     /* caller maps offset -> LBA / ROM addr */
-            mod->size              = module_size;
-            mod->type              = buf[o + 0x12];
-            mod->lang              = buf[o + 0x13];
-            mod->header_parity_ok  = true;
-            uint32_t nameoff       = be32(buf + o + 0x0C);
-            if (nameoff >= OS9_MODULE_HDR_SIZE && nameoff < module_size - 3u) {
-                const uint8_t *ns = buf + o + nameoff;
-                uint64_t room = module_size - 3u - nameoff;
-                uint64_t k = 0;
-                for (; k < 63 && k < room; k++) {
-                    uint8_t c = ns[k];
-                    if (!c) break;
-                    mod->name[k] = (char)(c & 0x7F);     /* strip high-bit terminator flag */
-                    if (c & 0x80) { k++; break; }        /* high bit set = last char */
-                }
-                mod->name[k < 63 ? k : 63] = '\0';
-            }
-            if (mod->size >= OS9_MODULE_HDR_SIZE && (o + mod->size) <= len)
-                mod->crc_ok = (os9_module_crc24(buf + o, mod->size) ==
-                               OS9_MODULE_CRC_RESIDUE);
-        }
-        found++;
-    }
-    return found;
 }
 
 int cdi_scan_os9_modules(CdiDisc *d, Os9Module *out, int max_out) {
