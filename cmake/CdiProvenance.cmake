@@ -46,8 +46,7 @@ function(cdirecomp_finalize_player target)
             "-DRUNTIME=$<TARGET_FILE:${target}>" -P "${SOURCE_DIR}/../tools/build_provenance.cmake"
         COMMENT "Recording final player and launcher input hashes" VERBATIM)
     if(WIN32)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:${target}> VERBATIM)
+        include("${SOURCE_DIR}/../external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+        recomp_copy_runtime_files(${target} "$<TARGET_FILE:SDL2::SDL2>")
     endif()
 endfunction()

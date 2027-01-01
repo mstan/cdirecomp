@@ -13,6 +13,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
 from recomp_archive import write_entries
+from recomp_windows import parse_imports
+from recomp_toolchain import compiler_name, executable
 
 
 ALLOWED_IMPORTS = {
@@ -52,8 +54,9 @@ def sha256(path: Path) -> str:
 
 
 def pe_dump_tool() -> str:
-    tool = shutil.which("objdump") or shutil.which("llvm-objdump")
-    if not tool:
+    try:
+        tool = str(executable(compiler_name("objdump", "llvm-objdump")))
+    except ValueError:
         fail("objdump or llvm-objdump is required to audit PE architecture and imports")
     return tool
 
@@ -72,10 +75,7 @@ def audit_runtime(runtime: Path, dependency_names: set[str]) -> None:
             "file format coff-x86-64" in lowered and
             re.search(r"magic\s+020b\s+\(pe32\+\)", lowered)):
         fail(f"{runtime.name} is not a Windows x86-64 PE executable")
-    imports = {
-        match.group(1).lower()
-        for match in re.finditer(r"DLL Name:\s*([^\s]+)", result.stdout)
-    }
+    imports = {name.lower() for name in parse_imports(result.stdout)}
     unexpected = sorted(name for name in imports - ALLOWED_IMPORTS - dependency_names
                         if not name.startswith(("api-ms-win-", "ext-ms-win-")))
     missing = sorted({"kernel32.dll", "sdl2.dll"} - imports)
