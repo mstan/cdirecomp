@@ -10,12 +10,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
-import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from linux.appimage import fetch
 
 from build_provenance import verify
 from package_runtime_release import (
@@ -157,16 +160,8 @@ def collect_library_notices(appdir: Path, runtime: Path) -> dict:
 
 def fetch_tool(name: str, directory: Path) -> Path:
     url, expected = TOOLS[name]
-    directory.mkdir(parents=True, exist_ok=True)
-    tool = directory / ("type2-runtime-x86_64" if name == "runtime" else f"{name}-x86_64.AppImage")
-    if not tool.exists() or sha256(tool) != expected:
-        temporary = tool.with_suffix(".download")
-        urllib.request.urlretrieve(url, temporary)
-        if sha256(temporary) != expected:
-            raise ValueError(f"{name} download differs from pinned SHA-256")
-        temporary.replace(tool)
-    tool.chmod(0o755)
-    return tool
+    filename = "type2-runtime-x86_64" if name == "runtime" else f"{name}-x86_64.AppImage"
+    return fetch(directory, (filename, url, expected))
 
 
 def main() -> int:
