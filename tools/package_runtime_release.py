@@ -6,7 +6,6 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -161,8 +160,9 @@ def audit_build_graph(runtime: Path, target: str = "CdiRuntime") -> None:
         fail("runtime release must be built with CDI_COSIM_BUILD=OFF")
     audit_player_profile(runtime, cache_text)
 
-    ninja = shutil.which("ninja")
-    if not ninja:
+    try:
+        ninja = executable("ninja")
+    except ValueError:
         fail("ninja is required to audit the native target build graph")
     commands = subprocess.run(
         [ninja, "-C", str(build_dir), "-t", "commands", target],
