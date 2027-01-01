@@ -11,6 +11,9 @@ import subprocess
 import sys
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import write_entries
+
 
 ALLOWED_IMPORTS = {
     "kernel32.dll", "msvcrt.dll", "ws2_32.dll", "user32.dll", "gdi32.dll",
@@ -313,9 +316,7 @@ def main() -> int:
     prefix = f"{product}-{version}/"
     expected = {prefix + name for name in sources}
     archive.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for destination, source in sources.items():
-            bundle.write(source, prefix + destination)
+    write_entries(archive, sources, prefix=prefix, exclusive=False)
     audit_archive(archive, expected, prefix, executable)
 
     checksum = sha256(archive)
