@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from linux.appimage import fetch
+from linux.appimage import deploy_command, fetch, pack_command
 
 from build_provenance import verify
 from package_runtime_release import (
@@ -235,11 +235,9 @@ def main() -> int:
     appimagetool = fetch_tool("appimagetool", args.tools_dir)
     appimage_runtime = fetch_tool("runtime", args.tools_dir)
     env = os.environ | {"NO_STRIP": "1", "ARCH": "x86_64"}
-    (directory / "linuxdeploy.log").write_text(run(
-        str(deploy), "--appimage-extract-and-run", "--appdir", str(appdir),
-        "--executable", str(appdir / "usr/bin" / product),
-        "--desktop-file", str(appdir / f"{product}.desktop"),
-        "--icon-file", str(appdir / f"{product}.svg"), env=env))
+    command = deploy_command(deploy, appdir, [appdir / "usr/bin" / product],
+                             desktop=appdir / f"{product}.desktop", icon=appdir / f"{product}.svg")
+    (directory / "linuxdeploy.log").write_text(run(*map(str, command), env=env))
     # appimagetool rewrites its root desktop file as a regular file. Normalize
     # linuxdeploy's link before the audit so the final manifest stays exact.
     desktop = appdir / f"{product}.desktop"
@@ -257,9 +255,8 @@ def main() -> int:
     staged = audit_appdir(appdir, product, dependency_notices)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     output = args.out.resolve()
-    (directory / "appimagetool.log").write_text(run(
-        str(appimagetool), "--appimage-extract-and-run", "--runtime-file", str(appimage_runtime),
-        str(appdir), str(output), env=env))
+    command = pack_command(appimagetool, appimage_runtime, appdir, output)
+    (directory / "appimagetool.log").write_text(run(*map(str, command), env=env))
     output.chmod(0o755)
     extracted = directory / "verify-extracted"
     extracted.mkdir()
