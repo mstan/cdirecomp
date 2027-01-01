@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from linux.appimage import deploy_command, fetch, pack_appdir
+from linux.appimage import APPIMAGETOOL, LINUXDEPLOY, deploy_command, fetch, pack_appdir
 
 from build_provenance import verify
 from package_runtime_release import (
@@ -26,7 +26,7 @@ from package_runtime_release import (
 )
 
 
-TOOLS = {
+LEGACY_TOOLS = {
     "linuxdeploy": (
         "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage",
         "8aea8da0f7f7039d2a2cecb14657d752a222a5e1d3825caeef186c82f751cdd1",
@@ -38,6 +38,17 @@ TOOLS = {
     "runtime": (
         "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64",
         "156f4bdbde9c52d01814600013e0a273f0118dc2de98975f3c8c63427ec79074",
+    ),
+}
+
+
+# Versioned releases used by the platform core's native AppImage checks.
+TOOLS = {
+    "linuxdeploy": LINUXDEPLOY[1:],
+    "appimagetool": APPIMAGETOOL[1:],
+    "runtime": (
+        "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+        "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
     ),
 }
 
@@ -158,10 +169,24 @@ def collect_library_notices(appdir: Path, runtime: Path) -> dict:
     return owners
 
 
-def fetch_tool(name: str, directory: Path) -> Path:
-    url, expected = TOOLS[name]
-    filename = "type2-runtime-x86_64" if name == "runtime" else f"{name}-x86_64.AppImage"
-    return fetch(directory, (filename, url, expected))
+def tool_filename(name):
+    return "type2-runtime-x86_64" if name == "runtime" else f"{name}-x86_64.AppImage"
+
+
+def tool_set(directory):
+    # The former continuous URLs no longer serve these bytes. Reuse a
+    # complete, verified offline set without mixing generations or replacing it.
+    for name, (_, digest) in LEGACY_TOOLS.items():
+        path = directory / tool_filename(name)
+        if path.is_symlink() or not path.is_file() or sha256(path) != digest:
+            return TOOLS, directory / "versioned"
+    return LEGACY_TOOLS, directory
+
+
+def fetch_tools(directory: Path):
+    tools, cache = tool_set(directory)
+    paths = {name: fetch(cache, (tool_filename(name), *spec)) for name, spec in tools.items()}
+    return paths
 
 
 def main() -> int:
@@ -231,9 +256,8 @@ def main() -> int:
         '<circle cx="128" cy="128" r="22" fill="#25354a"/>'
         '<path d="M54 174h148v28H54z" fill="#e64b45"/></svg>', encoding="utf-8")
     (appdir / ".DirIcon").symlink_to(f"{product}.svg")
-    deploy = fetch_tool("linuxdeploy", args.tools_dir)
-    appimagetool = fetch_tool("appimagetool", args.tools_dir)
-    appimage_runtime = fetch_tool("runtime", args.tools_dir)
+    tools = fetch_tools(args.tools_dir)
+    deploy, appimagetool, appimage_runtime = tools["linuxdeploy"], tools["appimagetool"], tools["runtime"]
     env = os.environ | {"NO_STRIP": "1", "ARCH": "x86_64"}
     command = deploy_command(deploy, appdir, [appdir / "usr/bin" / product],
                              desktop=appdir / f"{product}.desktop", icon=appdir / f"{product}.svg")
@@ -278,7 +302,7 @@ def main() -> int:
         "runtime_glibc_versions": required_glibc, "files": packaged,
         "bundled_library_notices": library_notices,
         "packager_sha256": sha256(Path(__file__)),
-        "tool_sha256": {name: item[1] for name, item in TOOLS.items()},
+        "tool_sha256": {name: sha256(path) for name, path in tools.items()},
     }, indent=2) + "\n", encoding="utf-8")
     print(f"PASS: linked provenance, Release/COSIM OFF graph, ELF/dependency and payload audits ({len(packaged)} files)")
     print(f"WROTE: {output}\nSHA256: {checksum}")
