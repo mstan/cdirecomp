@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from linux.appimage import deploy_command, fetch, pack_command
+from linux.appimage import deploy_command, fetch, pack_appdir
 
 from build_provenance import verify
 from package_runtime_release import (
@@ -255,9 +255,8 @@ def main() -> int:
     staged = audit_appdir(appdir, product, dependency_notices)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     output = args.out.resolve()
-    command = pack_command(appimagetool, appimage_runtime, appdir, output)
-    (directory / "appimagetool.log").write_text(run(*map(str, command), env=env))
-    output.chmod(0o755)
+    pack_appdir(appimagetool, appimage_runtime, appdir, output, env=env,
+                log=directory / "appimagetool.log")
     extracted = directory / "verify-extracted"
     extracted.mkdir()
     run(str(output), "--appimage-extract", cwd=extracted)
