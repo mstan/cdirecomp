@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -11,7 +10,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from recomp_archive import write_entries
+from recomp_archive import payload, sha256, write_entries
 from recomp_windows import parse_imports
 from recomp_toolchain import compiler_name, executable
 
@@ -42,14 +41,6 @@ FORBIDDEN_SUFFIXES = {
 
 def fail(message: str) -> None:
     raise SystemExit(f"ERROR: {message}")
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def pe_dump_tool() -> str:
@@ -176,6 +167,17 @@ def audit_build_graph(runtime: Path, target: str = "CdiRuntime") -> None:
         fail(f"development/oracle source or library leaked into build graph: {leaked}")
 
 
+def audit_names(names, prefix):
+    for name in names:
+        relative = name.removeprefix(prefix)
+        lowered = relative.lower()
+        if Path(lowered).suffix in FORBIDDEN_SUFFIXES:
+            fail(f"forbidden release file: {name}")
+        if any(marker.decode("ascii") in lowered
+               for marker in FORBIDDEN_MARKERS):
+            fail(f"development/oracle name leaked into release: {name}")
+
+
 def audit_archive(archive: Path, expected: set[str], prefix: str,
                   executable: str = "CdiRuntime.exe") -> None:
     with zipfile.ZipFile(archive) as bundle:
@@ -187,14 +189,7 @@ def audit_archive(archive: Path, expected: set[str], prefix: str,
                 "release archive differs from its explicit allowlist; "
                 f"missing={sorted(expected - names)}, extra={sorted(names - expected)}"
             )
-        for name in names:
-            relative = name.removeprefix(prefix)
-            lowered = relative.lower()
-            if Path(lowered).suffix in FORBIDDEN_SUFFIXES:
-                fail(f"forbidden release file: {name}")
-            if any(marker.decode("ascii") in lowered
-                   for marker in FORBIDDEN_MARKERS):
-                fail(f"development/oracle name leaked into release: {name}")
+        audit_names(names, prefix)
         runtime_data = bundle.read(prefix + executable).lower()
         if any(marker in runtime_data for marker in FORBIDDEN_MARKERS):
             fail("development/oracle marker leaked into archived runtime")
@@ -312,12 +307,16 @@ def main() -> int:
     audit_build_graph(args.runtime, args.target)
     audit_runtime(args.runtime, {Path(name).name.lower() for name in sources if name.lower().endswith(".dll")})
     from build_provenance import verify
-    verify(args.runtime)
+    identity = verify(args.runtime)
     prefix = f"{product}-{version}/"
-    expected = {prefix + name for name in sources}
+    data = payload(sources, version=version, sources={"runtime_sha256": identity["runtime_sha256"]},
+                   notices=["THIRD-PARTY-NOTICES.md"])
+    if data.hashes[executable] != identity["runtime_sha256"]:
+        fail("runtime changed after provenance verification")
+    expected = {prefix + name for name in data.hashes}
+    audit_names(expected, prefix)
     archive.parent.mkdir(parents=True, exist_ok=True)
-    write_entries(archive, sources, prefix=prefix, exclusive=False)
-    audit_archive(archive, expected, prefix, executable)
+    write_entries(archive, data, prefix=prefix, exclusive=False)
 
     checksum = sha256(archive)
     checksum_path = archive.with_suffix(archive.suffix + ".sha256")
